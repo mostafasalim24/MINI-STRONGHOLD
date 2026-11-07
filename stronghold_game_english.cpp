@@ -2,7 +2,6 @@
 // Build from the tabs at the bottom, then click the map.  Q/W/E/K/D/Z train soldiers (Shift = train all, Ctrl = train 5).
 // Drag = select | Right-click = move | A = select all | -/= tax | [ ] rations | P pause | TAB speed | O options | F11 full screen
 #include "raylib.h"
-#include "MainMenu.h"
 #include <vector>
 #include <string>
 #include <cmath>
@@ -13,6 +12,7 @@
 #include <functional>
 #include <random>
 #include <cstring>
+#include "video_intro.h"
 using namespace std;
 
 const int TS = 24, MW = 56, MH = 34, HUD = 160, SW = 960, MAPH = 528, SH = MAPH + HUD;  // SW x SH is the virtual screen (scaled to the real window)
@@ -21,7 +21,7 @@ const int EKX = 46, EKY = 16;    // enemy keep (top-left tile); its castle is bu
 
 // ---------------- data tables ----------------
 enum BType { KEEP, WOOD, QUARRY, IRON, WHEAT, HOUSE, FLETCHER, POLE, SMITH, BARRACKS, TENT, TOWER, WALL, GATE, CHURCH, INN, MARKET, MILL, RTOWER, STORAGE, GRANARY,
-             APPLE, GRAPE, DATE, BAKERY, WINERY, CANDLE, SIEGE, ENGGUILD, HEALER, HUNTER, GARDEN, NB };
+             APPLE, GRAPE, DATE, BAKERY, WINERY, CANDLE, SIEGE, ENGGUILD, HEALER, HUNTER, GARDEN, ARCHERY, STABLE, NB };
 struct BInfo { const char *name, *tag; int wood, stone, gold, hp; Color col; };
 const BInfo INFO[NB] = {
     {"Keep", "Kp", 0, 0, 0, 1500, {170, 140, 80, 255}},
@@ -54,55 +54,118 @@ const BInfo INFO[NB] = {
     {"Siege Workshop", "Sw", 20, 30, 100, 240, {130, 95, 60, 255}},
     {"Engineer Guild", "Eg", 20, 40, 150, 240, {110, 120, 135, 255}},
     {"Healer", "Hl", 20, 0, 60, 160, {240, 240, 235, 255}},
-    {"Hunter's Hut", "Hn", 20, 0, 0, 120, {120, 150, 80, 255}}, {"Garden", "Gd", 12, 0, 0, 90, {70, 145, 65, 255}}};
-static_assert(NB == 32, "Building table changed unexpectedly");
+    {"Hunter's Hut", "Hn", 20, 0, 0, 120, {120, 150, 80, 255}}, {"Garden", "Gd", 12, 0, 0, 90, {70, 145, 65, 255}},
+    {"Archery Range", "Ar", 35, 10, 80, 220, {160, 130, 80, 255}}, {"Stable", "Sb", 40, 10, 120, 240, {150, 110, 70, 255}}};
+static_assert(NB == 34, "Building table changed unexpectedly");
 // Keep construction prices approachable: no building exceeds 20 wood or 50 stone.
-const int SZ[NB] = {2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 2, 1, 1, 1, 2, 2, 2, 2, 2, 1, 2, 2, 1, 1, 1};  // footprint in tiles (n x n)
+const int SZ[NB] = {2, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 2, 1, 1, 1, 2, 2, 2, 2, 2, 1, 2, 2, 1, 1, 1, 2, 2};  // footprint in tiles (n x n)
 inline int sizeOf(int t) { return SZ[t]; }
-const bool WORKS[NB] = {0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0};  // needs a peasant to work
-const float BH[NB] = {90, 14, 12, 16, 3, 22, 22, 22, 22, 28, 42, 70, 34, 36, 64, 40, 34, 48, 56, 24, 32, 40, 30, 40, 40, 40, 24, 44, 40, 38, 34, 8};  // fallback heights, used for mouse picking
+const bool WORKS[NB] = {0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0};  // needs a peasant to work
+const float BH[NB] = {90, 14, 12, 16, 3, 22, 22, 22, 22, 28, 42, 70, 34, 36, 64, 40, 34, 48, 56, 24, 32, 40, 30, 40, 40, 40, 24, 44, 40, 38, 34, 8, 44, 40};  // fallback heights, used for mouse picking
 
-enum UType { ARCHER, SPEAR, SWORD, SLAVE, EARCHER, ESWORD, CATA, EHORSE, HORSE_ARCHER, KNIGHT, MACE, CROSSBOW, ENGINEER, RAM, LONGBOW, PIKEMAN, ARAB_SWORD, ARAB_GUARD, CAMEL_ARCHER, DEMOLISHER, NU };
-struct UInfo { const char* name; float hp, dmg, range, speed, cd; Color col; };
+// Ten European soldiers stay exactly as they were; the twelve desert soldiers are the
+// new Arabic roster and are recruited only from the War Tent.
+enum UType { ARCHER, SPEAR, SWORD, KNIGHT, MACE, CROSSBOW, ENGINEER, RAM, LONGBOW, PIKEMAN,
+             AR_ARCHER, AR_SPEAR, AR_SWORD, AR_MACE, AR_GUARD, AR_ASSASSIN,
+             AR_HORSE_ARCHER, AR_CAMEL, AR_CAVALRY, AR_CROSSBOW, AR_HEALER, AR_ENGINEER, NU };
+struct UInfo { const char* name; float hp, dmg, range, speed, cd; int armor; Color col; };
 const UInfo UINFO[NU] = {
-    {"Archer", 40, 12, 130, 55, 1.2f, {60, 110, 200, 255}},   {"Spearman", 60, 9, 18, 60, 0.8f, {70, 150, 200, 255}},
-    {"Swordsman", 100, 16, 18, 45, 1.0f, {40, 80, 170, 255}}, {"Slave", 25, 5, 16, 55, 0.8f, {200, 90, 60, 255}},
-    {"Arab Archer", 35, 9, 120, 50, 1.3f, {210, 120, 40, 255}}, {"Assassin", 90, 14, 18, 50, 1.0f, {150, 30, 30, 255}},
-    {"Catapult", 80, 45, 220, 20, 3.0f, {110, 70, 40, 255}}, {"Horseman", 70, 12, 20, 95, 0.9f, {140, 100, 60, 255}},
-    {"Horse Archer", 55, 11, 145, 72, 1.15f, {185, 125, 55, 255}},
-    {"Knight", 170, 24, 21, 88, 1.0f, {150, 160, 185, 255}}, {"Maceman", 95, 22, 18, 50, 1.3f, {90, 110, 150, 255}},
-    {"Crossbowman", 48, 20, 140, 46, 2.0f, {60, 140, 120, 255}}, {"Engineer", 30, 2, 14, 52, 1.0f, {200, 170, 80, 255}},
-    {"Battering Ram", 240, 70, 16, 28, 1.7f, {120, 85, 55, 255}},
-    {"Longbowman", 52, 17, 155, 48, 1.35f, {55, 125, 75, 255}},
-    {"Pikeman", 85, 14, 20, 48, 1.0f, {80, 125, 155, 255}},
-    {"Arab Swordsman", 115, 20, 19, 52, 0.95f, {185, 115, 55, 255}},
-    {"Arab Guard", 145, 23, 19, 43, 1.05f, {155, 85, 45, 255}},
-    {"Camel Archer", 85, 18, 165, 78, 1.1f, {205, 155, 65, 255}},
-    {"Demolisher", 330, 95, 18, 24, 2.0f, {105, 75, 45, 255}}};
+    {"Archer", 40, 12, 130, 55, 1.2f, 0, {60, 110, 200, 255}},
+    {"Spearman", 60, 9, 18, 60, 0.8f, 3, {70, 150, 200, 255}},
+    {"Swordsman", 100, 16, 18, 45, 1.0f, 5, {40, 80, 170, 255}},
+    {"Knight", 170, 24, 21, 88, 1.0f, 8, {150, 160, 185, 255}},
+    {"Maceman", 95, 22, 18, 50, 1.3f, 6, {90, 110, 150, 255}},
+    {"Crossbowman", 48, 20, 140, 46, 2.0f, 2, {60, 140, 120, 255}},
+    {"Engineer", 30, 2, 14, 52, 1.0f, 1, {200, 170, 80, 255}},
+    {"Battering Ram", 240, 70, 16, 28, 1.7f, 10, {120, 85, 55, 255}},
+    {"Longbowman", 52, 17, 155, 48, 1.35f, 1, {55, 125, 75, 255}},
+    {"Pikeman", 85, 14, 20, 48, 1.0f, 4, {80, 125, 155, 255}},
+    {"Desert Archer", 42, 11, 140, 54, 1.25f, 1, {215, 150, 60, 255}},
+    {"Desert Spearman", 70, 10, 20, 58, 0.85f, 3, {190, 145, 80, 255}},
+    {"Saracen Swordsman", 105, 17, 19, 54, 0.95f, 4, {195, 120, 55, 255}},
+    {"Armored Maceman", 120, 25, 18, 44, 1.35f, 7, {155, 120, 90, 255}},
+    {"Royal Guard", 150, 22, 20, 46, 1.0f, 9, {70, 90, 190, 255}},
+    {"Hashashin", 75, 28, 16, 68, 0.8f, 2, {70, 45, 60, 255}},
+    {"Horse Archer", 65, 13, 150, 80, 1.1f, 2, {205, 155, 75, 255}},
+    {"Camel Archer", 100, 20, 160, 70, 1.2f, 4, {220, 175, 90, 255}},
+    {"Desert Cavalry", 160, 26, 20, 92, 1.0f, 8, {170, 110, 60, 255}},
+    {"Armored Crossbow", 60, 24, 150, 44, 2.1f, 3, {90, 150, 115, 255}},
+    {"Herbalist", 55, 6, 18, 56, 1.4f, 2, {80, 170, 150, 255}},
+    {"Sapper", 40, 4, 15, 55, 1.1f, 2, {180, 150, 95, 255}}};
+// Short descriptions shown in the War Tent tooltip, in the same order as the Arabic roster.
+const char* AR_DESC[12] = {
+    "Fast desert archer. Good range, light armour, cheap to recruit.",
+    "Brave spearman. Solid health and decent armour for the front line.",
+    "Saracen swordsman with a round shield. Balanced melee fighter.",
+    "Heavy infantry in mail, swinging a two-handed mace. Slow but brutal.",
+    "Royal guard in blue and gold. The toughest infantry the War Tent can field.",
+    "Hooded assassin with twin blades. Very fast, high damage, fragile.",
+    "Mounted archer. Harasses from range and outruns infantry.",
+    "Camel archer. Longer range than a horse archer and tougher to kill.",
+    "Heavy desert cavalry with scimitar and shield. Charges down foes.",
+    "Armoured crossbowman. Slow to reload, but bolts punch through armour.",
+    "Herbalist. Heals nearby friendly soldiers instead of fighting.",
+    "Sapper. Walks with the army and repairs your damaged buildings."};
+// Arabic sprite table. Prefix order is alphabetical and independent of the UType order.
+const char* AR_FILES[12][6] = {
+    {"ar_archer_idle",       "ar_archer_walk",       "ar_archer_walk2",       "ar_archer_attack",       "ar_archer_attack2",       ""},
+    {"ar_assassin_idle",     "ar_assassin_walk",     "ar_assassin_walk2",     "ar_assassin_attack",     "ar_assassin_attack2",     ""},
+    {"ar_camel_archer_idle", "ar_camel_archer_walk", "ar_camel_archer_walk2", "ar_camel_archer_attack", "ar_camel_archer_attack2", "ar_camel_archer_death"},
+    {"ar_cavalry_idle",      "ar_cavalry_walk",      "ar_cavalry_walk2",      "ar_cavalry_attack",      "ar_cavalry_attack2",      "ar_cavalry_death"},
+    {"ar_crossbow_idle",     "ar_crossbow_walk",     "ar_crossbow_walk2",     "ar_crossbow_attack",     "ar_crossbow_attack2",     ""},
+    {"ar_engineer_idle",     "ar_engineer_walk",     "ar_engineer_walk2",     "ar_engineer_idle",       "ar_engineer_walk2",       ""},
+    {"ar_healer_idle",       "ar_healer_walk",       "ar_healer_walk2",       "ar_healer_walk2",        "ar_healer_idle",          ""},
+    {"ar_horse_archer_idle", "ar_horse_archer_walk", "ar_horse_archer_walk2", "ar_horse_archer_attack", "ar_horse_archer_attack2", "ar_horse_archer_death"},
+    {"ar_mace_idle",         "ar_mace_walk",         "ar_mace_walk2",         "ar_mace_attack",         "ar_mace_attack2",         "ar_mace_death"},
+    {"ar_royal_guard_idle",  "ar_royal_guard_walk",  "ar_royal_guard_walk2",  "ar_royal_guard_attack",  "ar_royal_guard_attack2",  "ar_royal_guard_death"},
+    {"ar_spear_idle",        "ar_spear_walk",        "ar_spear_walk2",        "ar_spear_attack",        "ar_spear_attack2",        ""},
+    {"ar_swordsman_idle",    "ar_swordsman_walk",    "ar_swordsman_walk2",    "ar_swordsman_attack",    "ar_swordsman_attack2",    ""}};
+int arIndex(int t) {
+    switch (t) {
+        case AR_ARCHER: return 0;       case AR_ASSASSIN: return 1;     case AR_CAMEL: return 2;        case AR_CAVALRY: return 3;
+        case AR_CROSSBOW: return 4;     case AR_ENGINEER: return 5;     case AR_HEALER: return 6;       case AR_HORSE_ARCHER: return 7;
+        case AR_MACE: return 8;         case AR_GUARD: return 9;        case AR_SPEAR: return 10;       case AR_SWORD: return 11;
+    }
+    return -1;
+}
+bool arMounted(int t) { return t == AR_HORSE_ARCHER || t == AR_CAMEL || t == AR_CAVALRY; }
 
-struct Building { int type, x, y; float hp, t, fire; bool dead, working, enemy; int style; bool fed = false; int lord = -1, own = -1; float prog = 1.f; };   // prog: construction progress 0..1
-const float BUILD_TIME[NB] = {0, 3, 3.5f, 4, 5, 3.5f, 4, 4, 5, 7, 4, 8, 1.5f, 3, 11, 7, 5, 7, 10, 3.5f, 4, 4.5f, 4.5f, 4.5f, 6, 6, 4, 8, 8, 5, 4, 3};  // seconds to build
+struct Building { int type, x, y; float hp, t, fire; bool dead, working, enemy; int style; bool fed = false; int lord = -1, own = -1; float prog = 1.f;
+                  vector<int> qti; float qT = 0.f; };   // qti/qT: War Tent recruit queue and progress
+const float BUILD_TIME[NB] = {0, 3, 3.5f, 4, 5, 3.5f, 4, 4, 5, 7, 4, 8, 1.5f, 3, 11, 7, 5, 7, 10, 3.5f, 4, 4.5f, 4.5f, 4.5f, 6, 6, 4, 8, 8, 5, 4, 3, 8, 8};  // seconds to build
 inline bool built(const Building& b) { return b.prog >= 1.f; }
-struct Unit { Vector2 p, dst; int type; bool enemy, moving, sel; float hp, cd, face, anim; bool guard; vector<Vector2> path; Vector2 goal; float repT, stuck; int own = -1; bool army = false; };
+struct Unit { Vector2 p, dst; int type; bool enemy, moving, sel; float hp, cd, face, anim; bool guard; vector<Vector2> path; Vector2 goal; float repT, stuck; int own = -1; bool army = false; float moveT = 0; };
 struct Proj { Vector2 a, b; float t, len, dmg; bool enemy, siege; };
-struct HorseDeathFX { Vector2 p; float age; float face; };
-vector<HorseDeathFX> horseDeathFX;
+struct ArabDeathFX { Vector2 p; int type; float age; bool flip; };
+vector<ArabDeathFX> arabDeathFX;
 
 // ---------------- training table ----------------
-struct TInfo { int unit; const char* name; int res; int gold, wood; const char* key; };  // res: 0 bows, 1 spears, 2 swords, -1 none
+struct TInfo { int unit; const char* name; int res; int gold, wood; const char* key; float time; };  // res: 0 bows, 1 spears, 2 swords, -1 none. time = War Tent training seconds.
 const TInfo TR[] = {
-    {ARCHER, "Archer", 0, 10, 0, "Q"}, {CROSSBOW, "Crossbowman", 0, 16, 0, "Z"}, {SPEAR, "Spearman", 1, 7, 0, "W"}, {MACE, "Maceman", 1, 12, 0, "D"},
-    {SWORD, "Swordsman", 2, 18, 0, "E"}, {KNIGHT, "Knight", 2, 55, 0, "K"},
-    {LONGBOW, "Longbowman", 0, 22, 0, ""}, {PIKEMAN, "Pikeman", 1, 15, 0, ""},
-    {SLAVE, "Arab Slave", -1, 5, 0, ""}, {EARCHER, "Arab Archer", -1, 18, 0, ""}, {ESWORD, "Assassin", -1, 32, 0, ""},
-    {ARAB_SWORD, "Arab Swordsman", -1, 28, 0, ""}, {ARAB_GUARD, "Arab Guard", -1, 42, 0, ""},
-    {EHORSE, "Arab Horseman", -1, 48, 0, ""}, {HORSE_ARCHER, "Horse Archer", -1, 38, 0, ""}, {CAMEL_ARCHER, "Camel Archer", -1, 100, 0, ""},
-    {ENGINEER, "Engineer", -1, 40, 0, ""}, {CATA, "Catapult", -1, 100, 20, ""}, {RAM, "Battering Ram", -1, 80, 20, ""}, {DEMOLISHER, "Demolisher", -1, 150, 20, ""}};
-const int NTR = 20;
+    // European Barracks / Archery / Stable roster (indices 0-7, unchanged hotkeys)
+    {ARCHER, "Archer", 0, 10, 0, "Q", 3.0f}, {CROSSBOW, "Crossbowman", 0, 16, 0, "Z", 4.0f}, {SPEAR, "Spearman", 1, 7, 0, "W", 3.0f}, {MACE, "Maceman", 1, 12, 0, "D", 4.0f},
+    {SWORD, "Swordsman", 2, 18, 0, "E", 5.0f}, {KNIGHT, "Knight", 2, 55, 0, "K", 9.0f},
+    {LONGBOW, "Longbowman", 0, 22, 0, "", 5.0f}, {PIKEMAN, "Pikeman", 1, 15, 0, "", 4.0f},
+    // The twelve new Arabic soldiers: War Tent only, paid in gold, no weapon stock
+    {AR_ARCHER, "Desert Archer", -1, 14, 0, "", 4.0f}, {AR_SPEAR, "Desert Spearman", -1, 10, 0, "", 3.5f},
+    {AR_SWORD, "Saracen Swordsman", -1, 20, 0, "", 5.0f}, {AR_MACE, "Armored Maceman", -1, 30, 0, "", 6.0f},
+    {AR_GUARD, "Royal Guard", -1, 46, 0, "", 8.0f}, {AR_ASSASSIN, "Hashashin", -1, 34, 0, "", 6.0f},
+    {AR_HORSE_ARCHER, "Horse Archer", -1, 36, 0, "", 7.0f}, {AR_CAMEL, "Camel Archer", -1, 48, 0, "", 8.0f},
+    {AR_CAVALRY, "Desert Cavalry", -1, 55, 0, "", 10.0f}, {AR_CROSSBOW, "Armored Crossbow", -1, 26, 0, "", 5.5f},
+    {AR_HEALER, "Herbalist", -1, 30, 0, "", 6.0f}, {AR_ENGINEER, "Sapper", -1, 28, 0, "", 6.0f},
+    // Other European trainers
+    {ENGINEER, "Engineer", -1, 40, 0, "", 6.0f}, {RAM, "Battering Ram", -1, 80, 20, "", 10.0f}};
+const int NTR = 22;
 const int ROSTER_BARRACKS[] = {0, 1, 2, 3, 4, 5, 6, 7};
-const int ROSTER_TENT[] = {8, 9, 10, 11, 12, 13, 14, 15};
-const int ROSTER_SIEGE[] = {17, 18, 19};
-const int ROSTER_ENG[] = {16};
+const int ROSTER_TENT[] = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+const int ROSTER_SIEGE[] = {21};
+const int ROSTER_ENG[] = {20};
+const int ROSTER_ARCHERY[] = {0, 1, 6};      // archer, crossbowman, longbowman
+const int ROSTER_STABLE[] = {5};             // knight
+const int* rosterOf(int bt, int& n) {        // shared by training, popups and the AI
+    n = bt == BARRACKS ? 8 : bt == TENT ? 12 : bt == SIEGE ? 1 : bt == ENGGUILD ? 1 : bt == ARCHERY ? 3 : bt == STABLE ? 1 : 0;
+    return bt == BARRACKS ? ROSTER_BARRACKS : bt == TENT ? ROSTER_TENT : bt == SIEGE ? ROSTER_SIEGE : bt == ARCHERY ? ROSTER_ARCHERY : bt == STABLE ? ROSTER_STABLE : ROSTER_ENG;
+}
 
 // ---------------- game state ----------------
 vector<Building> B; vector<Unit> U; vector<Proj> P;
@@ -210,12 +273,26 @@ struct Spr { Texture2D t{}; bool ok = false; };
 enum { S_CASTLE, S_WOOD, S_QUARRY, S_IRON, S_HOUSE, S_MAPBG, S_WHEAT, S_APPLE, S_GRAPE, S_DATE, S_CHURCH, S_INN, S_WINERY, S_BAKERY, S_MILL, S_SAWMILL, S_ADVISOR, S_BOOK, NSPR };
 Spr SP[NSPR], TREE[8], ROCK[14];
 Texture2D LORD_CARD[3], LORD_FACE[3]; bool lordsOk = false, rocksOk = false;
-Texture2D HORSE_ARCHER_FR[4], ARAB_LORD_WALK[7], ARAB_LORD_ATTACK[4];
+Texture2D ARAB_LORD_WALK[7], ARAB_LORD_ATTACK[4];   // the campaign lords keep their portrait animation
+// Twelve Arabic units x 6 frames: idle, walk, walk2, attack, attack2, death (death may be empty)
+Texture2D ARSPR[12][6];
+// ---- sprites from the Gemini asset sheets (assets/tiles, bld, u2, w2, sg, an, ic, ui2, fx) ----
+Texture2D TERR_ATLAS; bool terrOk = false;   // terrain tile atlas: 176x136 cells, 8 per row
+const int T_SAND = 0, T_SAND_N = 8, T_GRASS = 8, T_GRASS_N = 12, T_STEPPE = 20, T_STEPPE_N = 8, T_DIRT = 28, T_DIRT_N = 4, T_WATER = 32, T_WATER_N = 4;
+const char* EUN[19] = {"castle", "fort", "barracks", "archery", "stable", "market", "storage", "bakery", "house", "mill", "smith", "armory", "wood", "quarry", "mine", "wall", "tower", "gate", "siege"};
+const char* ARN[20] = {"palace", "tents", "castle", "barracks", "archery", "stable", "market", "granary", "house", "bakery", "well", "mosque", "garden", "fountain", "shop", "smith", "armory", "siege", "tower", "gate"};
+enum { EU_CASTLE, EU_FORT, EU_BARRACKS, EU_ARCHERY, EU_STABLE, EU_MARKET, EU_STORAGE, EU_BAKERY, EU_HOUSE, EU_MILL, EU_SMITH, EU_ARMORY, EU_WOOD, EU_QUARRY, EU_MINE, EU_WALL, EU_TOWER, EU_GATE, EU_SIEGE };
+enum { AR_PALACE, AR_TENTS, AR_CASTLE, AR_BARRACKS, AR_ARCHERY, AR_STABLE, AR_MARKET, AR_GRANARY, AR_HOUSE, AR_BAKERY, AR_WELL, AR_MOSQUE, AR_GARDEN, AR_FOUNTAIN, AR_SHOP, AR_SMITH, AR_ARMORY, AR_SIEGE, AR_TOWER, AR_GATE };
+Texture2D BEU[19], BAR[20], UN2[45], WK2[60], SG2[19], AN2[58], IC2[18], UIX[31], FX2[64];
+bool unitsOk = false;
+bool isArabLord(int l) { return l == 0 || l == 2 || l == 7 || l == 8 || l == 11 || (l >= 13 && l <= 16); }
+Texture2D SHEEP_WALK[3][9], SHEEP_DIE[3][9]; const int SHEEP_WALK_N[3] = {8, 6, 9}, SHEEP_DIE_N[3] = {9, 6, 9};   // white, black, brown sheep animation frames
 Texture2D ENGLISH_LORD_WALK[6], ENGLISH_LORD_ATTACK[7];
 const char* TREE_FILES[8] = {"oak", "poplar", "pine", "willow", "palm", "cherry", "maple", "acacia"};
 const char* LORD_FILES[3] = {"sultan", "wolf", "wazir"};
 RenderTexture2D screenRT;
-Texture2D WTEX[5][5]; bool workersOk = false;   // worker animation frames: [lumberjack, wheat, apple, date, grape][idle, walk, work1, work2, carry]
+Texture2D MENU_BG; bool menuBgOk = false;           // the exact reference artwork used by the native main menu
+Texture2D WTEX[11][5]; bool workersOk = false;   // worker animation frames: [lumberjack, wheat, apple, date, grape][idle, walk, work1, work2, carry]
 
 Texture2D loadTex(const string& file, bool mip) {
     Texture2D t = LoadTexture((string("assets/") + file).c_str());
@@ -240,11 +317,31 @@ void loadAssets() {
         LORD_CARD[i] = loadTex(string("lord_") + LORD_FILES[i] + "_card.png", false); LORD_FACE[i] = loadTex(string("lord_") + LORD_FILES[i] + "_face.png", false);
         lordsOk = lordsOk && LORD_CARD[i].id && LORD_FACE[i].id;
     }
-    for (int i = 0; i < 4; ++i) HORSE_ARCHER_FR[i] = loadTex("units/horse_archer_" + to_string(i) + ".png", false);
     for (int i = 0; i < 7; ++i) ARAB_LORD_WALK[i] = loadTex("units/arab_lord_walk_" + to_string(i) + ".png", false);
     for (int i = 0; i < 4; ++i) ARAB_LORD_ATTACK[i] = loadTex("units/arab_lord_attack_" + to_string(i) + ".png", false);
+    for (int i = 0; i < 12; i++) for (int f = 0; f < 6; f++)
+        if (AR_FILES[i][f][0]) ARSPR[i][f] = loadTex(string("arab_units/") + AR_FILES[i][f] + ".png", true);
     for (int i = 0; i < 6; ++i) ENGLISH_LORD_WALK[i] = loadTex("units/english_lord_walk_" + to_string(i) + ".png", false);
+    TERR_ATLAS = loadTex("tiles/atlas.png", false); terrOk = TERR_ATLAS.id != 0;
+    for (int i = 0; i < 19; i++) BEU[i] = loadTex(string("bld/eu_") + EUN[i] + ".png", true);
+    for (int i = 0; i < 20; i++) BAR[i] = loadTex(string("bld/ar_") + ARN[i] + ".png", true);
+    for (int i = 0; i < 45; i++) UN2[i] = loadTex("u2/u" + to_string(i) + ".png", true);
+    for (int i = 0; i < 60; i++) WK2[i] = loadTex("w2/w" + to_string(i) + ".png", true);
+    for (int i = 0; i < 19; i++) SG2[i] = loadTex("sg/s" + to_string(i) + ".png", true);
+    for (int i = 0; i < 58; i++) AN2[i] = loadTex("an/a" + to_string(i) + ".png", true);
+    for (int i = 0; i < 18; i++) IC2[i] = loadTex("ic/i" + to_string(i) + ".png", true);
+    for (int i = 0; i < 31; i++) UIX[i] = loadTex("ui2/ui" + to_string(i) + ".png", true);
+    for (int i = 0; i < 64; i++) FX2[i] = loadTex("fx/v" + to_string(i) + ".png", true);
+    unitsOk = UN2[20].id && UN2[22].id && WK2[33].id;
+    { static const int wf[6][5] = {{43, 21, 19, 19, 45}, {40, 17, 16, 17, 18}, {48, 48, 46, 47, 48}, {24, 49, 24, 49, 51}, {29, 30, 58, 57, 59}, {22, 52, 22, 52, 53}};   // quarry, miner, smith, baker, monk, merchant
+      for (int k = 0; k < 6; k++) for (int f = 0; f < 5; f++) WTEX[5 + k][f] = WK2[wf[k][f]]; }
     for (int i = 0; i < 7; ++i) ENGLISH_LORD_ATTACK[i] = loadTex("units/english_lord_attack_" + to_string(i) + ".png", false);
+    { static const char* sc[3] = {"white", "black", "brown"}; for (int v = 0; v < 3; v++) { for (int i = 0; i < SHEEP_WALK_N[v]; i++) SHEEP_WALK[v][i] = loadTex(string("animals/sheep_") + sc[v] + "_walk_" + to_string(i) + ".png", true);
+        for (int i = 0; i < SHEEP_DIE_N[v]; i++) SHEEP_DIE[v][i] = loadTex(string("animals/sheep_") + sc[v] + "_die_" + to_string(i) + ".png", true); } }
+    // The reference menu is displayed at native resolution; keep its own high-quality filtering.
+    MENU_BG = LoadTexture("assets/menu_main.png");
+    menuBgOk = MENU_BG.id != 0;
+    if (menuBgOk) { GenTextureMipmaps(&MENU_BG); SetTextureFilter(MENU_BG, TEXTURE_FILTER_TRILINEAR); }
 }
 // draws a sprite with its bottom-centre at (cx, by); pass w or h (the other is 0)
 void drawSprite(const Texture2D& t, float cx, float by, float w, float h, bool flip = false, Color tint = WHITE) {
@@ -415,9 +512,15 @@ bool place(int type, int x, int y, bool enemy = false, int style = 0) {
     return true;
 }
 bool allDefeatedCheck = false;
+struct Fx { float x, y, z, t, sc; int set; };   // sets: 0 dust puff, 1 explosion, 2 sword sparks, 3 healing sparkles, 4 wall collapse, 5 catapult rock impact
+vector<Fx> FXL;
+const int FX_FIRST[6] = {0, 16, 29, 34, 40, 58}, FX_COUNT[6] = {6, 5, 2, 6, 6, 6}; const float FX_FPS[6] = {10, 12, 14, 10, 9, 11}, FX_W[6] = {36, 56, 20, 36, 34, 48};
+void spawnFx(int set, float x, float y, float z = 0, float sc = 1.f) { if (cfg.particles == 0 || FXL.size() > 120) return; FXL.push_back({x, y, z, 0.f, sc, set}); }
+void updateFx(float dt) { for (auto& f : FXL) f.t += dt; FXL.erase(remove_if(FXL.begin(), FXL.end(), [](const Fx& f) { return f.t >= FX_COUNT[f.set] / FX_FPS[f.set]; }), FXL.end()); }
 void killB(int idx) {
     Building& b = B[idx]; if (b.dead) return;
     b.dead = true; int s = sizeOf(b.type); addPart(3, center(b).x, center(b).y, 12, 18); addPart(2, center(b).x, center(b).y, 14, 8);
+    { bool wallish = b.type == WALL || b.type == GATE || b.type == TOWER || b.type == RTOWER; spawnFx(wallish ? 4 : 1, center(b).x, center(b).y, 0, wallish ? 1.f : (s > 1 ? 1.5f : 1.f)); if (!wallish) spawnFx(0, center(b).x + 6, center(b).y - 4, 0, 1.4f); }
     for (int j = 0; j < s; j++) for (int i = 0; i < s; i++) occ[b.y + j][b.x + i] = -1;
     sfx(SFX_COLLAPSE, b.type == KEEP ? 1.f : 0.6f, 0.15f);
     if (b.type == KEEP) {
@@ -575,21 +678,20 @@ bool aiPlace(int ei, int type, int x, int y) {   // the AI lord clears trees out
 int ownCount(int ei, int type) { int n = 0; for (auto& b : B) if (b.own == ei && !b.dead && b.prog >= 1.f && b.type == type) n++; return n; }
 int armyCount(int ei) { int n = 0; for (auto& u : U) if (u.own == ei && u.army && u.hp > 0) n++; return n; }
 int totalEnemyArmy() { int n = 0; for (auto& u : U) if (u.enemy && u.army && u.hp > 0) n++; return n; }
-const int ET[8] = {SLAVE, EARCHER, ESWORD, EHORSE, HORSE_ARCHER, CATA, KNIGHT, CROSSBOW}, ENC[8] = {6, 12, 18, 24, 26, 55, 42, 16}, UNLV[8] = {1, 2, 3, 3, 3, 4, 5, 4}, ONI[8] = {0, 1, 2, 3, 3, 4, 3, 1};
+// Enemy lords recruit the new desert roster (weights come from each lord's wt table).
+const int ET[8] = {AR_SPEAR, AR_ARCHER, AR_SWORD, AR_CAVALRY, AR_HORSE_ARCHER, AR_CAMEL, AR_GUARD, AR_CROSSBOW}, ENC[8] = {8, 12, 18, 34, 26, 40, 46, 20}, UNLV[8] = {1, 1, 2, 3, 3, 4, 5, 4}, ONI[8] = {0, 1, 0, 3, 3, 4, 4, 1};
 void trainEnemy(int ei) {
     Enemy& e = EN[ei]; const Lord& L = LORDS[e.lord];
     if (armyCount(ei) >= cur.armyMax) return;
-    int siege = ownCount(ei, SIEGE), cataNow = 0; for (auto& u : U) if (u.own == ei && u.army && u.type == CATA) cataNow++;
     vector<int> pool;
     for (int k = 0; k < 8; k++) {
         if (L.wt[k] <= 0 || (curMission < 1 && !enemyOn[ONI[k]]) || e.wave + 1 < UNLV[k]) continue;
-        if (ET[k] == CATA && (siege == 0 || cataNow >= L.cataBase + e.wave / L.cataDiv)) continue;
         for (int w = 0; w < L.wt[k]; w++) pool.push_back(k);
     }
     if (pool.empty()) pool.push_back(0);
     int k = pool[rand() % pool.size()]; int t = ET[k];
     if (e.gold < ENC[k]) return;
-    vector<int> src; for (size_t i = 0; i < B.size(); i++) if (B[i].own == ei && !B[i].dead && B[i].prog >= 1.f && (t == CATA ? B[i].type == SIEGE : (B[i].type == BARRACKS || B[i].type == TENT))) src.push_back((int)i);
+    vector<int> src; for (size_t i = 0; i < B.size(); i++) if (B[i].own == ei && !B[i].dead && B[i].prog >= 1.f && (B[i].type == BARRACKS || B[i].type == TENT)) src.push_back((int)i);
     if (src.empty()) return;
     e.gold -= ENC[k]; const Building& b = B[src[rand() % src.size()]]; int s = sizeOf(b.type);
     Vector2 sp = freeNear({(b.x + s / 2.0f) * TS, (b.y + s + 0.5f) * TS}); int n = e.trained++; bool army = (n % 4) != 3;
@@ -709,13 +811,13 @@ int step(Unit& u, Vector2 to, float dt) {  // returns index of a building blocki
     float l = dist(u.p, to); if (l < 1) return -1;
     Vector2 d = {(to.x - u.p.x) / l, (to.y - u.p.y) / l}; u.face = atan2f(d.y, d.x);
     float speed = UINFO[u.type].speed;
-    if (u.type == HORSE_ARCHER) speed *= (dist(u.p, u.dst) > 90.f ? 1.22f : 0.62f); // gallop on long orders, slow walk near the destination
+    if (arMounted(u.type)) speed *= (dist(u.p, u.dst) > 90.f ? 1.22f : 0.62f); // gallop on long orders, slow walk near the destination
     float sp = speed * dt; d = {d.x * sp, d.y * sp};
     auto tile = [&](float x, float y) { int tx = (int)(x / TS), ty = (int)(y / TS);
         return (x < 0 || y < 0 || tx >= MW || ty >= MH) ? -3 : occ[ty][tx]; };
     auto ok = [&](int o) { return o == -1 || (o >= 0 && B[o].type == GATE && B[o].enemy == u.enemy); };  // trees/water/buildings block movement
     int o = tile(u.p.x + d.x, u.p.y + d.y);
-    if (ok(o)) { u.p.x += d.x; u.p.y += d.y; u.anim += dt * ((u.type == HORSE_ARCHER || u.type == CAMEL_ARCHER) ? 6.f : 9.f); if (rand() % 24 == 0) addPart(0, u.p.x, u.p.y, 1); return -1; }
+    if (ok(o)) { u.p.x += d.x; u.p.y += d.y; u.anim += dt * (arMounted(u.type) ? 6.f : 9.f); u.moveT = 0.25f; if (rand() % 24 == 0) addPart(0, u.p.x, u.p.y, 1); return -1; }
     if (o >= 0 && u.enemy && !B[o].enemy) return o;
     if (ok(tile(u.p.x + d.x, u.p.y))) u.p.x += d.x; else if (ok(tile(u.p.x, u.p.y + d.y))) u.p.y += d.y;
     return -1;
@@ -765,23 +867,27 @@ int goTo(Unit& u, Vector2 target, float dt) {  // walk to a target along an A* p
 void attack(Unit& u, Vector2 tp, int ui, int bi) {
     const UInfo& k = UINFO[u.type]; u.cd = k.cd; u.face = atan2f(tp.y - u.p.y, tp.x - u.p.x);
     if (k.range > 30) {
-        P.push_back({u.p, tp, 0.f, max(1.f, dist(u.p, tp)), k.dmg, u.enemy, (u.type == CATA || u.type == DEMOLISHER)});
-        if (u.type == CATA || u.type == DEMOLISHER) sfx(SFX_CATAPULT, 0.7f, 0.25f); else sfx(SFX_ARROW, 0.22f, 0.09f);
+        P.push_back({u.p, tp, 0.f, max(1.f, dist(u.p, tp)), k.dmg, u.enemy, false});
+        sfx(SFX_ARROW, 0.22f, 0.09f);
     }
-    else if (ui >= 0) { U[ui].hp -= k.dmg * ((u.type == RAM ? 0.2f : 1.f)); addPart(1, tp.x, tp.y, 8, 3); sfx(SFX_SWORD, 0.28f, 0.11f); }
+    else if (ui >= 0) {
+        const UInfo& v = UINFO[U[ui].type];
+        float dmg = k.dmg * max(0.35f, 1.f - v.armor * 0.05f);   // plate and mail absorb part of every blow
+        U[ui].hp -= dmg * ((u.type == RAM ? 0.2f : 1.f)); addPart(1, tp.x, tp.y, 8, 3); if (rand() % 3 == 0) spawnFx(2, tp.x, tp.y, 8); sfx(SFX_SWORD, 0.28f, 0.11f);
+    }
     else if (bi >= 0) { B[bi].hp -= k.dmg; addPart(3, tp.x, tp.y, 10, 2); sfx(SFX_HIT, 0.4f, 0.12f); if (B[bi].hp <= 0) killB(bi); }
 }
 
 void land(const Proj& p) {
-    addPart(0, p.b.x, p.b.y, 1, p.siege ? 8 : 2); if (p.siege) addPart(3, p.b.x, p.b.y, 8, 6);
+    addPart(0, p.b.x, p.b.y, 1, p.siege ? 8 : 2); if (p.siege) { addPart(3, p.b.x, p.b.y, 8, 6); spawnFx(5, p.b.x, p.b.y, 0, 1.f); }
     if (p.siege) {  // catapult stone: hits building + splash on soldiers of the other side
         sfx(SFX_BOOM, 0.55f, 0.2f);
         int tx = (int)(p.b.x / TS), ty = (int)(p.b.y / TS);
         if (tx >= 0 && ty >= 0 && tx < MW && ty < MH && occ[ty][tx] >= 0 && B[occ[ty][tx]].enemy != p.enemy) { B[occ[ty][tx]].hp -= p.dmg; if (B[occ[ty][tx]].hp <= 0) killB(occ[ty][tx]); }
-        for (auto& u : U) if (u.enemy != p.enemy && dist(u.p, p.b) < 28) u.hp -= p.dmg / 2;
+        for (auto& u : U) if (u.enemy != p.enemy && dist(u.p, p.b) < 28) u.hp -= (p.dmg / 2) * max(0.35f, 1.f - UINFO[u.type].armor * 0.035f);
         return;
     }
-    for (auto& u : U) if (u.enemy != p.enemy && dist(u.p, p.b) < 12) { u.hp -= p.dmg; return; }
+    for (auto& u : U) if (u.enemy != p.enemy && dist(u.p, p.b) < 12) { u.hp -= p.dmg * max(0.35f, 1.f - UINFO[u.type].armor * 0.035f); return; }
     int tx = (int)(p.b.x / TS), ty = (int)(p.b.y / TS);
     if (tx >= 0 && ty >= 0 && tx < MW && ty < MH && occ[ty][tx] >= 0 && B[occ[ty][tx]].enemy != p.enemy) {
         B[occ[ty][tx]].hp -= p.dmg / 3; if (B[occ[ty][tx]].hp <= 0) killB(occ[ty][tx]);
@@ -790,8 +896,7 @@ void land(const Proj& p) {
 
 // ---------------- training ----------------
 bool canTrainAt(int btype, int ti) {
-    const int* r = btype == BARRACKS ? ROSTER_BARRACKS : btype == TENT ? ROSTER_TENT : btype == SIEGE ? ROSTER_SIEGE : btype == ENGGUILD ? ROSTER_ENG : nullptr;
-    int n = btype == BARRACKS ? 8 : btype == TENT ? 8 : btype == SIEGE ? 3 : btype == ENGGUILD ? 1 : 0;
+    int n; const int* r = rosterOf(btype, n);
     for (int i = 0; i < n && r; i++) if (r[i] == ti) return true;
     return false;
 }
@@ -804,6 +909,7 @@ string trainBlockReason(int ti, int br) {
     if (gold < t.gold) return TextFormat("Need %d more gold.", t.gold - gold);
     if (wood < t.wood) return TextFormat("Need %d more wood.", t.wood - wood);
     if (pop - employed < 1) return "No idle peasant available. Build houses or free a worker.";
+    if (arabTent && (int)B[br].qti.size() >= 24) return "This War Tent's recruit queue is full.";
     return "";
 }
 bool trainOne(int ti, int br) {
@@ -818,9 +924,47 @@ bool trainOne(int ti, int br) {
     U.push_back({sp, {0, 0}, t.unit, false, false, false, UINFO[t.unit].hp, 0, 0});
     return true;
 }
+// ---- War Tent recruit queue: pay up front, train one at a time, cancel for a full refund ----
+void tentEnqueue(int br, int ti, int n) {
+    if (br < 0 || br >= (int)B.size() || B[br].type != TENT) return;
+    int done = 0, cap = n < 0 ? 24 - (int)B[br].qti.size() : n;
+    while (done < cap && done < 24) {
+        string why = trainBlockReason(ti, br); if (!why.empty()) { if (done == 0) { sfx(SFX_DENY); say(why); } break; }
+        gold -= TR[ti].gold; wood -= TR[ti].wood; pop--;
+        B[br].qti.push_back(ti); done++;
+    }
+    if (done) { sfx(SFX_TRAIN, 0.45f, 0.2f); say(TextFormat("Queued %d %s at the War Tent.", done, TR[ti].name)); }
+}
+void tentCancel(int br, int idx) {
+    if (br < 0 || br >= (int)B.size() || idx < 0 || idx >= (int)B[br].qti.size()) return;
+    int ti = B[br].qti[idx];
+    gold += TR[ti].gold; wood += TR[ti].wood; pop++;
+    B[br].qti.erase(B[br].qti.begin() + idx);
+    if (idx == 0) B[br].qT = 0.f;
+    sfx(SFX_CLICK, 0.5f, 0.05f); say("Recruit cancelled - gold refunded.");
+}
+void updateTentQueues(float dt) {
+    for (auto& b : B) if (!b.dead && b.type == TENT && b.prog >= 1.f && !b.qti.empty()) {
+        int ti = b.qti[0]; float dur = max(0.2f, TR[ti].time);
+#ifdef GAME_TEST
+        dur *= 0.05f;   // automated test build: finish the whole queue quickly
+#endif
+        b.qT += dt;
+        if (b.qT >= dur) {
+            b.qT = 0.f;
+            int s = sizeOf(TENT); Vector2 sp = freeNear({(b.x + s / 2.0f) * TS, (b.y + s + 0.5f) * TS});
+            sp.x += (rand() % 9 - 4); sp.y += (rand() % 9 - 4);
+            U.push_back({sp, {0, 0}, TR[ti].unit, false, false, false, UINFO[TR[ti].unit].hp, 0, 0});
+            b.qti.erase(b.qti.begin());
+            sfx(SFX_TRAIN, 0.4f, 0.2f);
+        }
+    }
+}
 void trainMany(int ti, int n, int br = -1) {
+    if (ti < 0 || ti >= NTR) return;
     if (br < 0) br = findTrainer(ti);
-    if (br < 0) { say(string("You need a ") + (ti == 16 ? "Engineer Guild" : ti >= 17 ? "Siege Workshop" : ti >= 8 ? "War Tent" : "Barracks") + " first!"); sfx(SFX_DENY); return; }
+    if (br < 0) { say(string("You need a ") + (ti == 20 ? "Engineer Guild" : ti == 21 ? "Siege Workshop" : ti >= 8 && ti <= 19 ? "War Tent" : "Barracks") + " first!"); sfx(SFX_DENY); return; }
+    if (B[br].type == TENT) { tentEnqueue(br, ti, n); return; }
     int done = 0;
     while ((n < 0 || done < n) && done < 200) { if (!trainOne(ti, br)) break; done++; }
     if (done) {
@@ -840,11 +984,12 @@ Vector2 iso(float wx, float wy); bool inView(Vector2 p, float mg);
 // ---------------- workers (animated peasants at woodcutters and farms) ----------------
 struct Worker { int bi; float x, y, tx, ty, t, anim; int st; bool right, moving; int cargo = -1; };   // st: 0 walk to work spot, 1 work, 2 carry back, 3 rest
 vector<Worker> WK;
-int workerKind(int bt) { switch (bt) { case WOOD: return 0; case WHEAT: return 1; case APPLE: return 2; case DATE: return 3; case GRAPE: return 4; } return -1; }
+int workerKind(int bt) { switch (bt) { case WOOD: return 0; case WHEAT: return 1; case APPLE: return 2; case DATE: return 3; case GRAPE: return 4; case QUARRY: return 5; case IRON: return 6; case SMITH: return 7; case BAKERY: return 8; case CHURCH: return 9; case MARKET: return 10; } return -1; }
 Vector2 doorPos(const Building& b) { float s = sizeOf(b.type) * TS; return {b.x * TS + s / 2, b.y * TS + s + 5}; }
 int nearestGranary(Vector2 from) { int best = -1; float bd = 1e9f; for (size_t i = 0; i < B.size(); i++) if (!B[i].dead && !B[i].enemy && B[i].type == GRANARY && built(B[i])) { float d = dist(from, doorPos(B[i])); if (d < bd) { bd = d; best = (int)i; } } return best; }
 int nearestStorage(Vector2 from) { int best = -1; float bd = 1e9f; for (size_t i = 0; i < B.size(); i++) if (!B[i].dead && !B[i].enemy && B[i].type == STORAGE && built(B[i])) { float d = dist(from, doorPos(B[i])); if (d < bd) { bd = d; best = (int)i; } } return best; }
 Vector2 pickWorkSpot(const Building& b) {
+    if (b.type == CHURCH || b.type == MARKET) { Vector2 d = doorPos(b); return {d.x + (rand() % 81 - 40), d.y + (rand() % 31 - 5)}; }   // monks and merchants stroll in front of their building
     Vector2 c = center(b);
     if (b.type == WOOD) {   // the lumberjack walks to a tree nearby
         int tx0 = (int)(c.x / TS), ty0 = (int)(c.y / TS); float bs = 1e9f; Vector2 best = {-1, -1};
@@ -855,7 +1000,7 @@ Vector2 pickWorkSpot(const Building& b) {
         if (best.x >= 0) { float dx = c.x - best.x, dy = c.y - best.y, l = max(1.f, hypotf(dx, dy)); return {best.x + dx / l * 13, best.y + dy / l * 13}; }
         return {c.x + (rand() % 61 - 30), c.y + 22 + rand() % 20};
     }
-    float s = sizeOf(b.type) * TS; return {b.x * TS + 9 + rand() % (int)(s - 18), b.y * TS + 9 + rand() % (int)(s - 18)};
+    float s = sizeOf(b.type) * TS; return {b.x * TS + 9.f + (float)(rand() % (int)(s - 18)), b.y * TS + 9.f + (float)(rand() % (int)(s - 18))};
 }
 bool walkTo(Worker& w, float tx, float ty, float dt, float sp) {
     float dx = tx - w.x, dy = ty - w.y, l = hypotf(dx, dy);
@@ -864,9 +1009,9 @@ bool walkTo(Worker& w, float tx, float ty, float dt, float sp) {
 }
 void clearWorkers() { WK.clear(); }
 void updateWorkers(float dt) {
-    WK.erase(remove_if(WK.begin(), WK.end(), [](const Worker& w) { return w.bi >= (int)B.size() || B[w.bi].dead || !B[w.bi].working; }), WK.end());
+    WK.erase(remove_if(WK.begin(), WK.end(), [](const Worker& w) { return w.bi >= (int)B.size() || B[w.bi].dead || B[w.bi].prog < 1.f || (!B[w.bi].working && B[w.bi].type != CHURCH && B[w.bi].type != MARKET); }), WK.end());
     for (size_t i = 0; i < B.size(); i++) {
-        const Building& b = B[i]; if (workerKind(b.type) < 0 || b.dead || b.enemy || !b.working) continue;
+        const Building& b = B[i]; bool amb = b.type == CHURCH || b.type == MARKET; if (workerKind(b.type) < 0 || b.dead || b.enemy || b.prog < 1.f || (!b.working && !amb)) continue;
         bool has = false; for (auto& w : WK) if (w.bi == (int)i) { has = true; break; }
         if (!has) { Vector2 d = doorPos(b); Worker w; w.bi = (int)i; w.x = w.tx = d.x; w.y = w.ty = d.y; w.t = (rand() % 50) / 100.f; w.anim = (float)(rand() % 100); w.st = 3; w.right = true; w.moving = false; w.cargo = -1; WK.push_back(w); }
     }
@@ -901,10 +1046,10 @@ void updateWorkers(float dt) {
 const float HEAL_RADIUS = 125.f, HEAL_PER_SEC = 7.f;   // world pixels (about 5 tiles) and hit points per second
 
 // ---------------- hunting: wild animals, the Hunter's Hut and its hunter ----------------
-struct Animal { float x, y, tx, ty, t, hp, anim, fleeT, age; int kind, state; bool right; };   // kind 0 deer, 1 rabbit, 2 boar; state 0 alive, 1 carcass, 2 gone
+struct Animal { float x, y, tx, ty, t, hp, anim, fleeT, age; int kind, state; bool right; int var; float hx, hy; bool dom; };   // kind 0 deer, 1 rabbit, 2 boar, 3 sheep (var: 0 white, 1 black, 2 brown); state 0 alive, 1 carcass, 2 gone
 vector<Animal> AN; float animalSpawnT = 0;
-const int ANIMAL_MEAT[3] = {12, 5, 16}; const float ANIMAL_HP[3] = {40, 15, 60};
-struct Hunter { int bi; float x, y, t, anim; int st, target, carry; bool right, moving; };   // st: 0 idle, 1 approach, 2 aim, 3 fetch carcass, 4 pick up, 5 carry home, 6 butcher
+const int ANIMAL_MEAT[9] = {12, 5, 16, 10, 20, 14, 3, 22, 0}; const float ANIMAL_HP[9] = {40, 15, 60, 30, 70, 40, 10, 80, 90};   // deer, rabbit, boar, sheep, cow, pig, chicken, camel, horse
+struct Hunter { int bi; float x, y, t, anim; int st, target, carry; bool right, moving; int carryVar; };   // st: 0 idle, 1 approach, 2 aim, 3 fetch carcass, 4 pick up, 5 carry home, 6 butcher
 vector<Hunter> HT;
 bool tileFree(float x, float y) { int tx = (int)(x / TS), ty = (int)(y / TS); return tx >= 0 && ty >= 0 && tx < MW && ty < MH && occ[ty][tx] == -1; }
 bool stepTo(float& x, float& y, float tx, float ty, float dt, float sp, bool& right, bool& moving) {
@@ -912,6 +1057,7 @@ bool stepTo(float& x, float& y, float tx, float ty, float dt, float sp, bool& ri
     if (l < 3.f) { moving = false; return true; }
     float st = min(l, sp * dt); x += dx / l * st; y += dy / l * st; moving = true; if (fabsf(dx - dy) > 0.5f) right = (dx - dy) > 0; return false;
 }
+void putAnimal(const Animal& a) { for (auto& o : AN) if (o.state == 2) { o = a; return; } AN.push_back(a); }
 void spawnAnimal() {
     for (int tries = 0; tries < 80; tries++) {
         int x = 10 + rand() % (MW - 10), y = 1 + rand() % (MH - 2);
@@ -919,28 +1065,46 @@ void spawnAnimal() {
         Vector2 pp = {(x + 0.5f) * TS, (y + 0.5f) * TS}; bool ok = dist(pp, center(B[0])) > 7 * TS;
         for (auto& e : EN) if (dist(pp, Vector2{(e.kx + 1.f) * TS, (e.ky + 1.f) * TS}) < (e.rad + 3) * TS) ok = false;
         if (!ok) continue;
-        Animal a{}; a.x = a.tx = pp.x; a.y = a.ty = pp.y; int r = rand() % 100; a.kind = r < 50 ? 0 : (r < 80 ? 1 : 2); a.hp = ANIMAL_HP[a.kind]; a.t = (rand() % 30) / 10.f; a.state = 0; a.right = rand() % 2;
-        for (auto& o : AN) if (o.state == 2) { o = a; return; }
-        AN.push_back(a); return;
+        int r = rand() % 100, kind = r < 22 ? 0 : (r < 36 ? 1 : (r < 48 ? 2 : (r < 82 ? 3 : 7))), var = rand() % 3; if (kind == 7 && ter[y][x] != 0) kind = 0;
+        if (kind == 3) { int q = rand() % 100; var = q < 60 ? 0 : (q < 80 ? 1 : 2); }
+        int count = kind == 3 ? 3 + rand() % 2 : 1;   // sheep live in small flocks
+        for (int k = 0; k < count; k++) {
+            Vector2 sp = k == 0 ? pp : Vector2{pp.x + (rand() % 61 - 30), pp.y + (rand() % 61 - 30)}; if (!tileFree(sp.x, sp.y)) continue;
+            Animal a{}; a.x = a.tx = sp.x; a.y = a.ty = sp.y; a.kind = kind; a.var = (kind == 3 && k > 0 && rand() % 4 == 0) ? rand() % 3 : var; a.hp = ANIMAL_HP[kind]; a.t = (rand() % 30) / 10.f; a.state = 0; a.right = rand() % 2; putAnimal(a);
+        }
+        return;
     }
 }
-void initAnimals() { AN.clear(); HT.clear(); animalSpawnT = 0; for (int i = 0; i < 9; i++) spawnAnimal(); }
+void initAnimals() { AN.clear(); HT.clear(); animalSpawnT = 0; for (int i = 0; i < 8; i++) spawnAnimal(); }
 void updateAnimals(float dt) {
     int alive = 0;
     for (auto& a : AN) {
         if (a.state == 2) continue;
         if (a.state == 1) { a.age += dt; if (a.age > 70) a.state = 2; continue; }
-        alive++; a.anim += dt; a.t -= dt; a.fleeT -= dt;
+        if (!a.dom) alive++; a.anim += dt; a.t -= dt; a.fleeT -= dt;
         float tx = 0, ty = 0; bool scared = false;
-        for (auto& h : HT) if (dist({a.x, a.y}, {h.x, h.y}) < 70) { scared = true; tx += a.x - h.x; ty += a.y - h.y; }
-        for (auto& u : U) if (dist({a.x, a.y}, u.p) < 55) { scared = true; tx += a.x - u.p.x; ty += a.y - u.p.y; }
+        for (auto& h : HT) if (!a.dom && dist({a.x, a.y}, {h.x, h.y}) < 70) { scared = true; tx += a.x - h.x; ty += a.y - h.y; }
+        for (auto& u : U) if (!a.dom && dist({a.x, a.y}, u.p) < 55) { scared = true; tx += a.x - u.p.x; ty += a.y - u.p.y; }
         float sp;
-        if (scared || a.fleeT > 0) { if (scared) { float l = max(1.f, hypotf(tx, ty)); a.tx = a.x + tx / l * 60; a.ty = a.y + ty / l * 60; a.fleeT = max(a.fleeT, 1.2f); } sp = a.kind == 1 ? 60.f : 48.f; }
-        else { if (a.t <= 0) { a.tx = a.x + (rand() % 101 - 50); a.ty = a.y + (rand() % 101 - 50); a.t = 2 + (rand() % 40) / 10.f; if (rand() % 3 == 0) { a.tx = a.x; a.ty = a.y; } } sp = a.kind == 1 ? 20.f : 15.f; }
+        if (scared || a.fleeT > 0) { if (scared) { float l = max(1.f, hypotf(tx, ty)); a.tx = a.x + tx / l * 60; a.ty = a.y + ty / l * 60; a.fleeT = max(a.fleeT, 1.2f); } sp = a.kind == 1 ? 60.f : (a.kind == 3 ? 40.f : 48.f); }
+        else { if (a.t <= 0) { a.tx = a.x + (rand() % 101 - 50); a.ty = a.y + (rand() % 101 - 50); a.t = 2 + (rand() % 40) / 10.f; if (a.dom) { a.tx = a.hx + (rand() % 121 - 60); a.ty = a.hy + (rand() % 121 - 60); } if (rand() % 3 == 0) { a.tx = a.x; a.ty = a.y; }
+            if (a.kind == 3) { float bd = 110; for (auto& o : AN) if (&o != &a && o.state == 0 && o.kind == 3) { float d = dist({a.x, a.y}, {o.x, o.y}); if (d > 26 && d < bd) { bd = d; a.tx = o.x + (rand() % 31 - 15); a.ty = o.y + (rand() % 31 - 15); } } } }   // sheep drift towards their flock
+            sp = a.kind == 1 ? 20.f : (a.kind == 3 ? 11.f : 15.f); }
         float dx = a.tx - a.x, dy = a.ty - a.y, l = hypotf(dx, dy);
         if (l > 2) { float st = min(l, sp * dt), nx = a.x + dx / l * st, ny = a.y + dy / l * st; if (tileFree(nx, ny)) { a.x = nx; a.y = ny; if (fabsf(dx - dy) > 0.5f) a.right = (dx - dy) > 0; } else { a.tx = a.x; a.ty = a.y; a.t = 0.5f; } }
     }
-    animalSpawnT += dt; if (animalSpawnT > 16) { animalSpawnT = 0; if (alive < 9) spawnAnimal(); }
+    animalSpawnT += dt; if (animalSpawnT > 16) { animalSpawnT = 0; if (alive < 12) spawnAnimal(); }
+    static float domT = 0; domT += dt;   // livestock graze around our farms
+    if (domT > 12) {
+        domT = 0; vector<int> farms; int domN = 0; for (size_t i = 0; i < B.size(); i++) { const Building& b = B[i]; if (!b.dead && !b.enemy && b.prog >= 1.f && (b.type == WHEAT || b.type == APPLE || b.type == DATE || b.type == GRAPE || b.type == GARDEN)) farms.push_back((int)i); }
+        for (auto& a : AN) if (a.state == 0 && a.dom) domN++;
+        if (!farms.empty() && domN < min(14, 3 * (int)farms.size())) {
+            const Building& b = B[farms[rand() % farms.size()]]; Vector2 dp = doorPos(b); int r = rand() % 100, kind = r < 30 ? 4 : (r < 60 ? 5 : (r < 85 ? 6 : 3));
+            Animal a{}; a.x = a.tx = dp.x + (rand() % 41 - 20); a.y = a.ty = dp.y + 10; if (!tileFree(a.x, a.y)) goto skipdom;
+            a.kind = kind; a.var = kind == 3 ? 0 : rand() % 3; a.hp = ANIMAL_HP[kind]; a.t = 1; a.right = rand() % 2; a.dom = true; a.hx = dp.x; a.hy = dp.y + 10; putAnimal(a);
+        }
+        skipdom:;
+    }
 }
 void updateHunters(float dt) {
     HT.erase(remove_if(HT.begin(), HT.end(), [](const Hunter& h) { return h.bi >= (int)B.size() || B[h.bi].dead || !B[h.bi].working; }), HT.end());
@@ -954,7 +1118,7 @@ void updateHunters(float dt) {
         auto valid = [&](int st) { return h.target >= 0 && h.target < (int)AN.size() && AN[h.target].state == st; };
         switch (h.st) {
             case 0: h.t += dt; if (h.t > 1.2f) { h.t = 0; float best = 360; h.target = -1;
-                    for (size_t i = 0; i < AN.size(); i++) if (AN[i].state == 0) { float dd = dist({AN[i].x, AN[i].y}, d); if (dd < best) { best = dd; h.target = (int)i; } }
+                    for (size_t i = 0; i < AN.size(); i++) if (AN[i].state == 0 && AN[i].kind != 8) { float dd = dist({AN[i].x, AN[i].y}, d); if (dd < best) { best = dd; h.target = (int)i; } }
                     if (h.target >= 0) h.st = 1; } break;
             case 1: { if (!valid(0)) { h.st = 0; h.target = -1; break; } Animal& a = AN[h.target]; float dd = dist({h.x, h.y}, {a.x, a.y});
                 if (dd > 430) { h.st = 0; h.target = -1; break; } if (dd <= 95) { h.st = 2; h.t = 0; break; } stepTo(h.x, h.y, a.x, a.y, dt, 34, h.right, h.moving); break; }
@@ -963,14 +1127,26 @@ void updateHunters(float dt) {
                 if (h.t >= 0.9f) { h.t = 0; P.push_back({{h.x, h.y}, {a.x, a.y}, 0.f, max(1.f, dd), 0.f, false, false}); sfx(SFX_ARROW, 0.25f, 0.1f); a.hp -= 22;
                     if (a.hp <= 0) { a.state = 1; a.age = 0; h.st = 3; } else { a.fleeT = 2.5f; h.st = 1; } } break; }
             case 3: { if (!valid(1)) { h.st = 0; h.target = -1; break; } Animal& a = AN[h.target]; if (stepTo(h.x, h.y, a.x, a.y, dt, 32, h.right, h.moving)) { h.st = 4; h.t = 0; } break; }
-            case 4: { if (!valid(1)) { h.st = 0; h.target = -1; break; } h.t += dt; if (h.t > 0.7f) { h.carry = AN[h.target].kind; AN[h.target].state = 2; h.st = 5; } break; }
+            case 4: { if (!valid(1)) { h.st = 0; h.target = -1; break; } h.t += dt; if (h.t > 0.7f) { h.carry = AN[h.target].kind; h.carryVar = AN[h.target].var; AN[h.target].state = 2; h.st = 5; } break; }
             case 5: if (stepTo(h.x, h.y, d.x, d.y, dt, 28, h.right, h.moving)) { h.st = 6; h.t = 0; } break;
             default: h.t += dt; if (fmodf(h.anim, 0.45f) < dt * 1.01f && inView(iso(h.x, h.y), 40)) sfx(SFX_HAMMER, 0.14f, 0.4f);
                 if (h.t >= 1.8f) { meat += ANIMAL_MEAT[max(0, h.carry)]; h.carry = -1; sfx(SFX_COIN, 0.5f, 0.1f); addPart(1, h.x, h.y, 12, 5); h.st = 0; h.t = 0; h.target = -1; }
         }
     }
 }
-void clearHunting() { AN.clear(); HT.clear(); }
+struct Citizen { float x, y, tx, ty, t, anim; int frame; bool right, moving; };
+vector<Citizen> CT; const int CIT_FR[16] = {0, 1, 3, 4, 5, 7, 13, 14, 23, 25, 31, 33, 34, 35, 36, 37};
+void updateCitizens(float dt) {
+    if (B.empty() || B[0].dead) return; int want = min(14, 2 + pop / 4); Vector2 kc = center(B[0]);
+    if ((int)CT.size() < want && rand() % 40 == 0) { Citizen c{}; c.x = kc.x + (rand() % 101 - 50); c.y = kc.y + 50 + rand() % 40; if (tileFree(c.x, c.y)) { c.tx = c.x; c.ty = c.y; c.frame = CIT_FR[rand() % 16]; c.right = rand() % 2; CT.push_back(c); } }
+    while ((int)CT.size() > want) CT.pop_back();
+    for (auto& c : CT) {
+        c.anim += dt; c.t -= dt;
+        if (c.t <= 0) { c.t = 2 + (rand() % 40) / 10.f; float ax = kc.x + (rand() % 301 - 150), ay = kc.y + (rand() % 251 - 100); if (tileFree(ax, ay)) { c.tx = ax; c.ty = ay; } }
+        float ox = c.x, oy = c.y; bool mv = false; stepTo(c.x, c.y, c.tx, c.ty, dt, 16, c.right, mv); if (!tileFree(c.x, c.y)) { c.x = ox; c.y = oy; c.tx = ox; c.ty = oy; mv = false; } c.moving = mv;
+    }
+}
+void clearHunting() { CT.clear(); AN.clear(); HT.clear(); }
 
 // ---------------- simulation ----------------
 bool battleNear = false;
@@ -978,7 +1154,7 @@ void update(float dt) {
     cap = 8; int jobs = pop;
     for (auto& b : B) if (!b.dead && !b.enemy && b.prog >= 1.f) { if (b.type == HOUSE) cap += 8; }
     if (cfg.cheats) cap += cheatCap;
-    bannerT -= dt; gtime += dt;
+    bannerT -= dt; gtime += dt; updateFx(dt);
     // automatic market trading tick (every 1s) for buy & sell thresholds (10, 20, 50, 100, All)
     autoTradeT += dt;
     if (autoTrade && autoTradeT >= 1.0f) {
@@ -1041,6 +1217,7 @@ void update(float dt) {
     for (auto& b : B) if (!b.dead && b.prog < 1.f) {
         b.prog = min(1.f, b.prog + dt * (b.enemy ? 1.6f : 1.f) / max(0.5f, BUILD_TIME[b.type])); Vector2 c = center(b); bool vis = inView(iso(c.x, c.y), 60);
         if (rand() % 35 == 0) addPart(0, c.x + (rand() % 25 - 12), c.y + (rand() % 25 - 12), 2, 2);
+        if (rand() % 110 == 0) spawnFx(0, c.x + (rand() % 25 - 12), c.y + 8, 0, 0.8f);
         if (vis && rand() % 50 == 0) sfx(SFX_HAMMER, 0.22f, 0.25f);
         if (b.prog >= 1.f) { addPart(0, c.x, c.y, 4, 8); if (!b.enemy) sfx(SFX_BUILT, 0.5f, 0.2f); else if (vis) sfx(SFX_BUILT, 0.2f, 0.3f); }
     }
@@ -1071,7 +1248,7 @@ void update(float dt) {
             b.fire -= dt; Vector2 c = center(b);
             if (b.fire <= 0) {
                 b.fire = 0.5f; int healed = 0;
-                for (auto& u : U) if (!u.enemy && u.hp < UINFO[u.type].hp && dist(c, u.p) < HEAL_RADIUS) { u.hp = min((float)UINFO[u.type].hp, u.hp + HEAL_PER_SEC * 0.5f); healed++; if (PT.size() < 450) PT.push_back({u.p.x + (rand() % 9 - 4), u.p.y, 14.f, 0, 0, 22.f, 1.0f, 1.0f, 4}); }
+                for (auto& u : U) if (!u.enemy && u.hp < UINFO[u.type].hp && dist(c, u.p) < HEAL_RADIUS) { u.hp = min((float)UINFO[u.type].hp, u.hp + HEAL_PER_SEC * 0.5f); healed++; if (PT.size() < 450) PT.push_back({u.p.x + (rand() % 9 - 4), u.p.y, 14.f, 0, 0, 22.f, 1.0f, 1.0f, 4}); if (rand() % 7 == 0) spawnFx(3, u.p.x, u.p.y, 4, 0.55f); }
                 if (healed > 0 && inView(iso(c.x, c.y), 80)) sfx(SFX_HEAL, 0.25f, 1.5f);
             }
         } else if (b.type == TOWER || b.type == RTOWER) {
@@ -1085,14 +1262,22 @@ void update(float dt) {
     }
     employed = pop - jobs;
     updateWorkers(dt);
-    updateHunters(dt); updateAnimals(dt);
+    updateHunters(dt); updateAnimals(dt); updateCitizens(dt);
     // units
     battleNear = false; Vector2 myKeep = center(B[0]);
     for (size_t i = 0; i < U.size(); i++) {
-        Unit& u = U[i]; const UInfo& k = UINFO[u.type]; u.cd -= dt; if ((u.type == HORSE_ARCHER || u.type == CAMEL_ARCHER) && u.cd > 0.f) u.anim += dt * 5.f;
+        Unit& u = U[i]; const UInfo& k = UINFO[u.type]; u.cd -= dt; u.moveT -= dt; if ((u.type == AR_HORSE_ARCHER || u.type == AR_CAMEL || u.type == AR_CAVALRY) && u.cd > 0.f) u.anim += dt * 5.f;
         if (u.enemy && dist(u.p, myKeep) < 380) battleNear = true;
         if (!u.enemy) {
-            bool eng = u.type == ENGINEER, ram = (u.type == RAM || u.type == DEMOLISHER);
+            bool healer = u.type == AR_HEALER;
+            if (healer) {   // the herbalist stays behind the line and heals wounded friends
+                int hi = -1; float hd = 95.f;
+                for (size_t j = 0; j < U.size(); j++) if (!U[j].enemy && U[j].hp < UINFO[U[j].type].hp - 0.1f) { float d = dist(u.p, U[j].p); if (d < hd) { hd = d; hi = (int)j; } }
+                if (hi >= 0) { Unit& a = U[hi]; a.hp = min((float)UINFO[a.type].hp, a.hp + 9.f * dt); u.face = atan2f(a.p.y - u.p.y, a.p.x - u.p.x); u.anim += dt * 5.f; if (rand() % 16 == 0) spawnFx(3, a.p.x, a.p.y, 4, 0.5f); }
+                if (u.moving) { goTo(u, u.dst, dt); if (dist(u.p, u.dst) < 4 || (u.path.empty() && u.stuck > 0.5f)) u.moving = false; }
+                continue;
+            }
+            bool eng = (u.type == ENGINEER || u.type == AR_ENGINEER), ram = (u.type == RAM);
             int t = -1; float best = max(k.range, 80.f);
             if (!eng && !ram) for (size_t j = 0; j < U.size(); j++) if (U[j].enemy && dist(u.p, U[j].p) < best) { best = dist(u.p, U[j].p); t = (int)j; }
             if (t >= 0) {
@@ -1114,8 +1299,8 @@ void update(float dt) {
             }
             if (u.moving) { goTo(u, u.dst, dt); if (dist(u.p, u.dst) < 4 || (u.path.empty() && u.stuck > 0.5f)) u.moving = false; }
         } else {
-            bool siege = u.type == CATA; float best = 1e9f; Vector2 tp = {0, 0}; int tu = -1, tb = -1;
-            if (!siege) for (size_t j = 0; j < U.size(); j++) if (!U[j].enemy) { float d = dist(u.p, U[j].p); if (d < best) { best = d; tp = U[j].p; tu = (int)j; } }
+            float best = 1e9f; Vector2 tp = {0, 0}; int tu = -1, tb = -1;
+            for (size_t j = 0; j < U.size(); j++) if (!U[j].enemy) { float d = dist(u.p, U[j].p); if (d < best) { best = d; tp = U[j].p; tu = (int)j; } }
             for (size_t j = 0; j < B.size(); j++) if (!B[j].dead && !B[j].enemy) { float d = dist(u.p, center(B[j])); if (d < best) { best = d; tp = center(B[j]); tb = (int)j; tu = -1; } }
             if (best >= 1e9f) continue;
             if (u.guard && best > 150) { if (dist(u.p, u.dst) > 14) goTo(u, u.dst, dt); continue; }   // defenders and gathering armies wait at their post
@@ -1125,11 +1310,12 @@ void update(float dt) {
         }
     }
     for (auto& u : U) if (u.hp <= 0) {
-        if (u.type == HORSE_ARCHER) horseDeathFX.push_back({u.p, 0.f, u.face});
+        if (arIndex(u.type) >= 0) arabDeathFX.push_back({u.p, u.type, 0.f, cosf(u.face) < 0});
+        spawnFx(0, u.p.x, u.p.y, 0, 0.7f);   // a soft dust puff where a soldier falls
         if (u.enemy) { kills++; gold += 2; }
     }
-    for (auto& fx : horseDeathFX) fx.age += dt;
-    horseDeathFX.erase(remove_if(horseDeathFX.begin(), horseDeathFX.end(), [](const HorseDeathFX& fx) { return fx.age >= 0.72f; }), horseDeathFX.end());
+    for (auto& fx : arabDeathFX) fx.age += dt;
+    arabDeathFX.erase(remove_if(arabDeathFX.begin(), arabDeathFX.end(), [](const ArabDeathFX& fx) { return fx.age >= 1.25f; }), arabDeathFX.end());
     U.erase(remove_if(U.begin(), U.end(), [](const Unit& u) { return u.hp <= 0; }), U.end());
     for (size_t i = 0; i < U.size(); i++) for (size_t j = i + 1; j < U.size(); j++) {  // soldiers don't stack on top of each other
         Vector2 d = {U[j].p.x - U[i].p.x, U[j].p.y - U[i].p.y}; float l = hypotf(d.x, d.y);
@@ -1149,6 +1335,7 @@ void update(float dt) {
     if (taunT <= 0) { taunT = 100 + rand() % 80; vector<int> alive; for (size_t i = 0; i < EN.size(); i++) if (!EN[i].defeated) alive.push_back((int)i); if (!alive.empty()) { int ei = alive[rand() % alive.size()]; enemyMsg(EN[ei].lord, LORDS[EN[ei].lord].taunt[rand() % 3], 0); } }
     // the AI lords build their castles, train armies and send them to attack
     for (size_t i = 0; i < EN.size(); i++) aiTick((int)i, dt);
+    updateTentQueues(dt);
     warningT -= dt;
 }
 Color terBase(int t) { switch (t) { case 1: return {96, 142, 62, 255}; case 2: return {178, 148, 100, 255}; case 3: return {52, 125, 170, 255}; } return {222, 192, 128, 255}; }
@@ -1222,12 +1409,47 @@ void dome(float cx, float cy, float z, float r, Color c) {   // onion/half-spher
     Vector2 a = isoH(cx, cy, z + r * 0.95f), b = isoH(cx, cy, z + r * 0.95f + 6); DrawLineEx(a, b, 1.6f, GOLD); DrawCircleV(b, 1.8f, GOLD);
 }
 
+// new isometric building sprites (English / Arabian sets). Players build with the English set; Arabian enemy lords use the Arabian set.
+const Texture2D* bsprite(const Building& b, float& w, float& dy, Color& tint) {
+    tint = WHITE; bool ar = b.enemy && b.lord >= 0 && isArabLord(b.lord); const Texture2D* r = nullptr; w = 104; dy = 26;
+    auto E = [&](int i) -> const Texture2D* { return BEU[i].id ? &BEU[i] : nullptr; }; auto A = [&](int i) -> const Texture2D* { return BAR[i].id ? &BAR[i] : nullptr; };
+    bool en = b.enemy;
+    switch (b.type) {
+        case KEEP: w = 128; dy = 30;
+            if (en && b.lord >= 0) { int kk = LORDS[b.lord].keepKind; if (ar) r = A(kk == 0 || kk == 2 ? AR_PALACE : AR_CASTLE); else if (kk == 4) r = E(EU_FORT); else if (kk == 1 || kk == 5 || kk == 3) r = E(EU_CASTLE); }
+            else if (!en && b.style == 0) r = E(EU_CASTLE);
+            break;
+        case BARRACKS: w = 70; dy = 11; r = ar ? A(AR_BARRACKS) : E(EU_BARRACKS); break;
+        case TENT: w = 66; dy = 10; r = ar ? A(AR_TENTS) : E(EU_SIEGE); break;
+        case TOWER: case RTOWER: w = 54; dy = 10; r = ar ? A(AR_TOWER) : E(EU_TOWER); break;
+        case SMITH: w = 66; dy = 10; r = ar ? A(AR_SMITH) : E(EU_SMITH); break;
+        case POLE: w = 64; dy = 10; r = ar ? A(AR_ARMORY) : E(EU_ARMORY); break;
+        case MARKET: w = 72; dy = 11; r = ar ? A(AR_MARKET) : E(EU_MARKET); break;
+        case STORAGE: w = 64; dy = 10; r = ar ? A(AR_GRANARY) : E(EU_STORAGE); break;
+        case GRANARY: w = 64; dy = 10; r = ar ? A(AR_GRANARY) : E(EU_STORAGE); break;
+        case GARDEN: w = 76; dy = 11; r = A(AR_GARDEN); break;
+        case ARCHERY: r = ar ? A(AR_ARCHERY) : E(EU_ARCHERY); break;
+        case STABLE: r = ar ? A(AR_STABLE) : E(EU_STABLE); break;
+        case ENGGUILD: r = ar ? A(AR_SHOP) : E(EU_STORAGE); break;
+        case SIEGE: if (ar) r = A(AR_SIEGE); break;
+        case HOUSE: if (en) { w = 58; dy = 10; r = ar ? A(AR_HOUSE) : E(EU_HOUSE); } break;
+        case BAKERY: if (en) r = ar ? A(AR_BAKERY) : E(EU_BAKERY); break;
+        case MILL: if (en) r = E(EU_MILL); break;
+        case WOOD: if (en) { w = 62; dy = 9; r = E(EU_WOOD); } break;
+        case QUARRY: if (en) { w = 84; dy = 11; r = E(EU_QUARRY); } break;
+        case IRON: if (en) { w = 64; dy = 10; r = E(EU_MINE); } break;
+        case CHURCH: if (ar) r = A(AR_MOSQUE); break;
+        default: break;
+    }
+    return r;
+}
 // is this building drawn with a PNG sprite? (id/width/offset are returned)
 bool sprFor(const Building& b, int& id, float& w, float& dy) {
     if (b.type == KEEP) { bool want = b.enemy ? (b.lord >= 0 && (LORDS[b.lord].keepKind == 1 || LORDS[b.lord].keepKind == 5)) : b.style == 0; if (!SP[S_CASTLE].ok || !want) return false; id = S_CASTLE; w = 128; dy = 30; return true; }
     return sprDef(b.type, id, w, dy) && SP[id].ok;
 }
 float pickH(const Building& b) {  // clickable height above the footprint (sprites are taller than the code-drawn buildings)
+    { float w2, dy2; Color tt; const Texture2D* nt = bsprite(b, w2, dy2, tt); if (nt) return w2 * nt->height / nt->width - dy2 + 8; }
     int id; float w, dy; if (!sprFor(b, id, w, dy)) return 0.f;
     return w * SP[id].t.height / SP[id].t.width - dy + 8;
 }
@@ -1237,8 +1459,14 @@ void drawBuildingFinal(const Building& b) {
     const Lord& L = LORDS[b.enemy && b.lord >= 0 ? b.lord : 0];
     Color st = b.enemy ? L.stoneCol : Color{205, 165, 105, 255}, red = b.enemy ? Color{200, 30, 30, 255} : Color{40, 80, 210, 255}; float top = 20; bool spr = false;
     {   // sprite versions (PNG assets)
-        int id = -1; float w = 0, dy = 0; Color tint = b.enemy ? L.tint : WHITE;
-        if (sprFor(b, id, w, dy)) {
+        int id = -1; float w = 0, dy = 0; Color tint = b.enemy ? L.tint : WHITE; Color tt2; float w2, dy2; const Texture2D* nt = bsprite(b, w2, dy2, tt2);
+        if (nt) {
+            Vector2 g = iso(xc, yc);
+            if (b.type == KEEP) quad(iso(x0, y0), iso(x1, y0), iso(x1, y1), iso(x0, y1), Color{red.r, red.g, red.b, 70});
+            else if (b.enemy) { Vector2 q0 = iso(x0 + 2, y0 + 2), q1 = iso(x1 - 2, y0 + 2), q2 = iso(x1 - 2, y1 - 2), q3 = iso(x0 + 2, y1 - 2); quad(q0, q1, q2, q3, Color{red.r, red.g, red.b, 38}); }   // faint team-colour ground mark
+            drawSprite(*nt, g.x, g.y + dy2, w2, 0, false, tt2);
+            top = w2 * nt->height / nt->width - dy2 + 8; spr = true;
+        } else if (sprFor(b, id, w, dy)) {
             Vector2 g = iso(xc, yc);
             if (b.type == KEEP) quad(iso(x0, y0), iso(x1, y0), iso(x1, y1), iso(x0, y1), Color{red.r, red.g, red.b, 70});  // team-coloured ground plate
             drawSprite(SP[id].t, g.x, g.y + dy, w, 0, false, tint);
@@ -1345,6 +1573,8 @@ void drawBuildingFinal(const Building& b) {
     case ENGGUILD: house({150, 155, 165, 255}, {70, 85, 110, 255}, 24, 12);
         for (int i = 0; i < 8; i++) { float a = i * 0.785f + gtime * 0.8f; Vector2 g0 = isoH(xc + 14, y1 - 3, 14); DrawLineEx(g0, {g0.x + cosf(a) * 7, g0.y + sinf(a) * 7}, 2, DARKGRAY); }
         DrawCircleV(isoH(xc + 14, y1 - 3, 14), 4, GRAY); top = 46; break;
+    case ARCHERY: house({190, 160, 110, 255}, {120, 80, 50, 255}, 14, 9); box(x0 + 4, y0 + 4, x0 + 9, y0 + 9, 14, 20, RED); top = 36; break;
+    case STABLE: house({170, 125, 80, 255}, {200, 170, 80, 255}, 14, 10); top = 34; break;
     case HEALER: {
         house({244, 244, 238, 255}, {70, 130, 190, 255}, 16, 10);
         Color rc = {215, 35, 35, 255};
@@ -1364,26 +1594,34 @@ void drawBuildingFinal(const Building& b) {
     Vector2 t = isoH(xc, yc, top);
     if (!b.enemy && WORKS[b.type]) DrawCircleV({t.x, t.y - 4}, 3, b.working ? LIME : RED);
     if (!b.enemy && (b.type == INN || b.type == CHURCH)) DrawCircleV({t.x, t.y - 4}, 3, b.fed ? GOLD : RED);
-    if (b.hp < INFO[b.type].hp * 0.5f) for (int i = 0; i < 3; i++) {  // damaged: fire + smoke
+    if (b.hp < INFO[b.type].hp * 0.5f && FX2[10].id) {   // damaged: animated fire + rising smoke
+        for (int i = 0; i < 2; i++) { int f = 10 + ((int)(gtime * 9 + i * 2 + b.x * 3 + b.y) % 6); drawSprite(FX2[f], t.x + (i ? 8.f : -8.f), t.y + 14, 0, 22 + (i ? 4 : 0)); }
+        int sf = 6 + ((int)(gtime * 5 + b.x) % 4); float k2 = fmodf(gtime * 0.6f + b.y * 0.13f, 1.f); drawSprite(FX2[sf], t.x, t.y - 4 - k2 * 22, 0, 26, false, Color{255, 255, 255, (unsigned char)(200 * (1 - k2))});
+    }
+    if (b.hp < INFO[b.type].hp * 0.5f && !FX2[10].id) for (int i = 0; i < 3; i++) {  // damaged: fire + smoke
         float k = fmodf(gtime * 0.8f + i * 0.33f, 1.f); DrawCircleV({t.x + (i - 1) * 6.f, t.y + 10 - k * 25}, 6 * (1 - k) + 1, Color{60, 60, 60, (unsigned char)(160 * (1 - k))});
         DrawCircleV({t.x + (i - 1) * 6.f, t.y + 14 - sinf(gtime * 9 + i) * 2}, 4, ORANGE); DrawCircleV({t.x + (i - 1) * 6.f, t.y + 15}, 2, YELLOW);
     }
     if (b.hp < INFO[b.type].hp) { DrawRectangle((int)t.x - 12, (int)t.y - 12, 24, 3, DARKGRAY); DrawRectangle((int)t.x - 12, (int)t.y - 12, (int)(24 * b.hp / INFO[b.type].hp), 3, b.enemy ? RED : LIME); }
 }
 
+void drawCitizen(const Citizen& c) {
+    if (!unitsOk) return; const Texture2D& t = WK2[c.frame]; if (!t.id) return; Vector2 g = iso(c.x, c.y); float bob = c.moving ? fabsf(sinf(c.anim * 8)) * 1.5f : 0.f;
+    DrawEllipse((int)g.x, (int)g.y, 6, 2.5f, Color{0, 0, 0, 70}); drawSprite(t, g.x, g.y + 1 - bob, t.width * 0.25f, 0, !c.right);
+}
 void drawWorker(const Worker& w) {
     if (!workersOk) return;
     int k = workerKind(B[w.bi].type); if (k < 0) return;
     Vector2 g = iso(w.x, w.y);
     int f; bool flip = !w.right;
     if (w.st == 1) { float rate = k == 0 ? 2.2f : 1.4f; f = 2 + ((int)(w.anim * rate) % 2); flip = false; }
-    else if (w.st == 2) { f = 4; static const bool carryLeft[5] = {true, true, false, true, false}; flip = carryLeft[k] ? w.right : !w.right; }
+    else if (w.st == 2) { f = 4; static const bool carryLeft[11] = {true, true, false, true, false, false, false, false, false, false, false}; flip = carryLeft[k] ? w.right : !w.right; }
     else if (w.st == 0) f = ((int)(w.anim * 4.5f) % 2) ? 1 : 0;
     else f = 0;
     const Texture2D& t = WTEX[k][f]; if (!t.id) return;
     float bob = w.moving ? fabsf(sinf(w.anim * 9)) * 1.6f : (w.st == 1 && k == 3 ? sinf(w.anim * 5) * 1.2f : 0.f);
     DrawEllipse((int)g.x, (int)g.y, 7, 3, Color{0, 0, 0, 70});
-    drawSprite(t, g.x, g.y + 1 - bob, t.width * 0.18f, 0, flip);
+    drawSprite(t, g.x, g.y + 1 - bob, t.width * (k < 5 ? 0.18f : 0.26f), 0, flip);
 }
 
 // ---------------- construction animation: foundation -> scaffolding -> the building rises -> finished ----------------
@@ -1425,8 +1663,35 @@ void drawConstruction(const Building& b) {
 void drawBuilding(const Building& b) { if (built(b)) drawBuildingFinal(b); else drawConstruction(b); }
 
 // ---------------- animals, hunters and the healer's range ----------------
+Color animalCol(int kind, int var) {
+    if (kind == 0) return {194, 150, 96, 255}; if (kind == 1) return {206, 196, 180, 255};
+    if (kind == 3) return var == 0 ? Color{232, 222, 196, 255} : (var == 1 ? Color{70, 70, 74, 255} : Color{110, 66, 40, 255});
+    if (kind == 4) return {170, 120, 90, 255}; if (kind == 5) return {225, 160, 160, 255}; if (kind == 6) return {200, 120, 60, 255}; if (kind == 7) return {190, 150, 90, 255}; if (kind == 8) return {120, 80, 50, 255};
+    return {88, 62, 48, 255};
+}
 void drawAnimal(const Animal& a) {
     if (a.state == 2) return;
+    if (a.kind == 3) {   // sheep: animated walk cycle and a die animation (sprites from the sheep sheet)
+        int v = a.var; Vector2 g = iso(a.x, a.y); bool mv = a.fleeT > 0 || hypotf(a.tx - a.x, a.ty - a.y) > 3; const Texture2D* t;
+        if (a.state == 1) { int n = SHEEP_DIE_N[v], f = min(n - 1, (int)(a.age * 7)); t = &SHEEP_DIE[v][f]; }
+        else { int n = SHEEP_WALK_N[v], f = mv ? ((int)(a.anim * (a.fleeT > 0 ? 13.f : 7.f)) % n) : 0; t = &SHEEP_WALK[v][f]; }
+        if (a.state == 0) DrawEllipse((int)g.x, (int)g.y, 11, 3.2f, Color{0, 0, 0, 60});
+        if (t->id) drawSprite(*t, g.x, g.y + 2, t->width * 0.29f, 0, !a.right);
+        else { DrawEllipse((int)g.x, (int)g.y - 8, 9, 6, animalCol(3, v)); DrawCircleV({g.x + (a.right ? 9.f : -9.f), g.y - 10}, 3.5f, DARKGRAY); }
+        return;
+    }
+    if (a.kind != 1 && a.kind != 3 && unitsOk) {   // animal sprites from the animals sheet (deer, boar, cow, pig, chicken, camel, horse)
+        static const int AF[9][3] = {{22, 23, 24}, {-1, -1, -1}, {10, 1, 10}, {-1, -1, -1}, {17, 17, 17}, {0, 8, 9}, {21, 21, 21}, {6, 7, 13}, {2, 4, 5}};
+        static const float AS[9] = {0.25f, 0.f, 0.22f, 0.f, 0.27f, 0.22f, 0.2f, 0.27f, 0.25f};
+        int fi = AF[a.kind][a.var % 3];
+        if (fi >= 0 && AN2[fi].id) {
+            const Texture2D& t = AN2[fi]; Vector2 g2 = iso(a.x, a.y); bool mv2 = a.fleeT > 0 || hypotf(a.tx - a.x, a.ty - a.y) > 3; float w = t.width * AS[a.kind], hh = w * t.height / t.width;
+            DrawEllipse((int)g2.x, (int)g2.y, w * 0.42f, 3.2f, Color{0, 0, 0, 60});
+            if (a.state == 1) DrawTexturePro(t, Rectangle{0, 0, (float)(a.right ? t.width : -t.width), (float)t.height}, Rectangle{g2.x, g2.y - 4, w, hh}, Vector2{w / 2, hh / 2}, 90, Color{185, 185, 185, 255});
+            else { float bob = mv2 ? fabsf(sinf(a.anim * 8)) * 1.6f : 0.f; drawSprite(t, g2.x, g2.y + 2 - bob, w * (mv2 ? 1.f + 0.03f * sinf(a.anim * 10) : 1.f), 0, !a.right); }
+            return;
+        }
+    }
     Vector2 g = iso(a.x, a.y); float f = a.right ? 1.f : -1.f; bool mv = a.fleeT > 0 || hypotf(a.tx - a.x, a.ty - a.y) > 3;
     Color body = a.kind == 0 ? Color{194, 150, 96, 255} : a.kind == 1 ? Color{206, 196, 180, 255} : Color{88, 62, 48, 255};
     if (a.state == 1) {   // carcass lying on the ground
@@ -1470,11 +1735,11 @@ void drawHunter(const Hunter& h) {
         DrawLineEx({g.x + f * 3, g.y - 16 - bob}, {g.x + f * 7, g.y - 14 - bob}, 2, Color{226, 182, 142, 255}); DrawLineEx({g.x + f * 7, g.y - 22 - bob}, {g.x + f * 8, g.y - 8 - bob}, 1.8f, BROWN);
     }
     if (h.st == 5 && h.carry >= 0) {   // carrying the kill on his shoulders
-        Color c = h.carry == 0 ? Color{194, 150, 96, 255} : h.carry == 1 ? Color{206, 196, 180, 255} : Color{88, 62, 48, 255}; float rx = h.carry == 1 ? 5.f : 8.f;
+        Color c = animalCol(h.carry, h.carryVar); float rx = h.carry == 1 ? 5.f : 8.f;
         DrawEllipse((int)g.x, (int)(g.y - 27 - bob), rx, 3, c); DrawLineEx({g.x - rx + 1, g.y - 25 - bob}, {g.x - rx, g.y - 19 - bob}, 1.5f, c); DrawLineEx({g.x + rx - 1, g.y - 25 - bob}, {g.x + rx, g.y - 19 - bob}, 1.5f, c);
     }
     if (h.st == 6) {   // butchering: knife strokes over the carcass on the ground
-        float k = sinf(h.anim * 14); DrawEllipse((int)g.x + (int)(f * 9), (int)g.y - 3, h.carry == 1 ? 5 : 8, 3, h.carry == 0 ? Color{194, 150, 96, 255} : h.carry == 1 ? Color{206, 196, 180, 255} : Color{88, 62, 48, 255});
+        float k = sinf(h.anim * 14); DrawEllipse((int)g.x + (int)(f * 9), (int)g.y - 3, h.carry == 1 ? 5 : 8, 3, animalCol(h.carry, h.carryVar));
         DrawLineEx({g.x + f * 4, g.y - 15 - bob}, {g.x + f * 9, g.y - 11 + k * 3}, 2, Color{226, 182, 142, 255}); DrawLineEx({g.x + f * 9, g.y - 11 + k * 3}, {g.x + f * 12, g.y - 7 + k * 3}, 1.6f, LIGHTGRAY);
     }
 }
@@ -1538,6 +1803,57 @@ void drawIdlePeasants() {
     }
 }
 
+// soldiers drawn with the supplied sprites (English soldiers and siege machines)
+struct USpr { int idle, walk[3], nw, atk[3], na, src; float sc; };
+bool uSpr(int type, USpr& s) {
+    auto S = [&](int idle, initializer_list<int> w, initializer_list<int> a, int src, float sc) { s.idle = idle; s.nw = 0; for (int v : w) s.walk[s.nw++] = v; s.na = 0; for (int v : a) s.atk[s.na++] = v; s.src = src; s.sc = sc; return true; };
+    switch (type) {
+        case ARCHER: return S(18, {18}, {14, 24, 25}, 0, 0.27f);      case LONGBOW: return S(18, {18}, {25, 24}, 0, 0.27f);
+        case SPEAR: return S(22, {22, 31}, {23}, 0, 0.25f);          case PIKEMAN: return S(42, {42}, {44}, 0, 0.25f);
+        case SWORD: return S(20, {20, 30}, {30, 20}, 0, 0.27f);      case MACE: return S(11, {11}, {11}, 0, 0.27f);
+        case CROSSBOW: return S(19, {19}, {16, 17}, 0, 0.27f);       case KNIGHT: return S(36, {36, 34}, {36}, 0, 0.23f);
+        case ENGINEER: return S(55, {55, 56}, {55}, 1, 0.26f);
+        case RAM: return S(8, {8}, {8}, 2, 0.17f);
+    }
+    return false;
+}
+bool drawUnitSprite(const Unit& u, Vector2 p, Vector2 sd, Color team, float& hpy) {
+    USpr s; if (!unitsOk || !uSpr(u.type, s)) return false;
+    const UInfo& k = UINFO[u.type]; const Texture2D* arr = s.src == 0 ? UN2 : (s.src == 1 ? WK2 : SG2);
+    bool attacking = u.cd > k.cd - 0.3f && u.cd > 0.f, moving = u.moveT > 0.f; int f = s.idle;
+    if (attacking && s.na) f = s.atk[(int)(gtime * 8) % s.na]; else if (moving && s.nw) f = s.walk[(int)(u.anim * 0.55f) % s.nw];
+    const Texture2D& t = arr[f]; if (!t.id) return false;
+    float bob = moving ? fabsf(sinf(u.anim * 0.9f)) * 1.8f : 0.f;
+    DrawEllipseLines((int)p.x, (int)p.y, 9, 4.5f, Color{team.r, team.g, team.b, 200});   // team colour ring
+    drawSprite(t, p.x, p.y + 2 - bob, t.width * s.sc, 0, sd.x < 0);
+    hpy = p.y - t.height * s.sc - 7 - bob; return true;
+}
+// ---- the twelve Arabic soldiers use the supplied transparent frames with one consistent scale ----
+bool drawArabicUnitSprite(const Unit& u, Vector2 p, Vector2 sd, Color team, float& hpy) {
+    int i = arIndex(u.type); if (i < 0) return false;
+    const UInfo& k = UINFO[u.type];
+    bool attacking = u.cd > k.cd - 0.34f && u.cd > 0.f, moving = u.moveT > 0.f;
+    int f = 0;
+    if (attacking) f = 3 + ((int)(gtime * 7.f) & 1);
+    else if (moving) f = 1 + ((int)(u.anim * 0.40f) & 1);
+    const Texture2D* t = &ARSPR[i][f]; if (!t->id) t = &ARSPR[i][0]; if (!t->id) return false;
+    float bob = moving ? fabsf(sinf(u.anim * 0.9f)) * 1.6f : 0.f;
+    float h = arMounted(u.type) ? 46.f : 41.f;
+    DrawEllipseLines((int)p.x, (int)p.y, arMounted(u.type) ? 13 : 9, arMounted(u.type) ? 6.5f : 4.5f, Color{team.r, team.g, team.b, 200});
+    drawSprite(*t, p.x, p.y + 2 - bob, 0, h, sd.x < 0);
+    hpy = p.y - h - 7 - bob; return true;
+}
+void drawArabDeathFX(const ArabDeathFX& d) {
+    int i = arIndex(d.type); if (i < 0) return;
+    Vector2 dp = iso(d.p.x, d.p.y); float q = min(1.f, d.age / 1.25f);
+    const Texture2D& t = ARSPR[i][5].id ? ARSPR[i][5] : ARSPR[i][0]; if (!t.id) return;
+    unsigned char A = (unsigned char)(255.f * (1.f - max(0.f, (q - 0.55f) / 0.45f)));
+    Color fade = {255, 255, 255, A};
+    float h = arMounted(d.type) ? 46.f : 41.f, w = h * t.width / t.height;
+    if (ARSPR[i][5].id) drawSprite(t, dp.x, dp.y + 2, 0, h, d.flip, fade);   // supplied lying-down frame
+    else DrawTexturePro(t, Rectangle{0, 0, (float)t.width, (float)t.height}, Rectangle{dp.x - w * 0.5f, dp.y - h + q * 7.f, w, h},
+                        Vector2{w * 0.5f, h}, q * 82.f * (d.flip ? -1.f : 1.f), fade);   // fall over and sink
+}
 void drawUnit(const Unit& u) {
     const UInfo& k = UINFO[u.type]; Vector2 p = iso(u.p.x, u.p.y);
     float fx = cosf(u.face), fy = sinf(u.face); Vector2 sd = {fx - fy, (fx + fy) * 0.5f}; float l = max(0.01f, hypotf(sd.x, sd.y)); sd = {sd.x / l, sd.y / l};
@@ -1545,47 +1861,28 @@ void drawUnit(const Unit& u) {
     if (u.sel) DrawEllipseLines((int)p.x, (int)p.y, 11, 5.5f, GREEN);
     float hpy = p.y - 28;
     Color team = u.enemy ? Color{200, 40, 40, 255} : Color{50, 90, 210, 255};
-    if (u.type == HORSE_ARCHER && HORSE_ARCHER_FR[0].id) {
-        // The supplied transparent sprites contain three bow poses and one close-combat pose.
-        // Cycle the bow poses while moving; briefly cycle them again when the attack cooldown starts.
-        int frame = 0;
-        if (u.cd > k.cd - 0.24f && u.cd > 0.f) frame = (int)(u.anim * 5.0f) % 3;
-        else if (u.moving) frame = (int)(u.anim * 2.0f) % 3;
-        const Texture2D& t = HORSE_ARCHER_FR[frame];
-        float bob = u.moving ? fabsf(sinf(u.anim * 1.6f)) * 1.8f : 0.f;
-        float w = 78.f, h = 58.f;
-        DrawTexturePro(t, Rectangle{0, 0, sd.x < 0 ? -(float)t.width : (float)t.width, (float)t.height},
-                       Rectangle{p.x - w * 0.5f, p.y - h - bob, w, h}, Vector2{0, 0}, 0, WHITE);
-        hpy = p.y - 62 - bob;
-    } else if (u.type == EHORSE || u.type == HORSE_ARCHER || u.type == CAMEL_ARCHER || u.type == KNIGHT) {
+    if (drawArabicUnitSprite(u, p, sd, team, hpy)) {}
+    else if (drawUnitSprite(u, p, sd, team, hpy)) {}
+    else if (u.type == KNIGHT) {
         float bob = fabsf(sinf(u.anim * 1.5f)) * 2, st = sinf(u.anim * 1.5f) * 4;
-        DrawEllipse((int)p.x, (int)(p.y - 8 - bob), u.type == CAMEL_ARCHER ? 15 : 13, 6, u.type == CAMEL_ARCHER ? Color{174, 132, 75, 255} : Color{105, 72, 44, 255});
+        DrawEllipse((int)p.x, (int)(p.y - 8 - bob), 13, 6, Color{105, 72, 44, 255});
         for (int i = 0; i < 4; i++) { float lx = p.x + (i < 2 ? 8 : -8) * (sd.x >= 0 ? 1 : -1) + (i % 2 ? 3 : -3); DrawLineEx({lx, p.y - 5 - bob}, {lx + ((i % 2) ? st : -st), p.y}, 2, DARKBROWN); }
         DrawCircleV({p.x + sd.x * 13, p.y - 13 - bob}, 5, Color{120, 82, 50, 255}); DrawLineEx({p.x - sd.x * 12, p.y - 9 - bob}, {p.x - sd.x * 17, p.y - 4 - bob + st * 0.3f}, 2, DARKBROWN);
         DrawRectangle((int)p.x - 3, (int)(p.y - 22 - bob), 6, 9, k.col); DrawCircleV({p.x, p.y - 25 - bob}, 3.5f, Color{235, 190, 150, 255}); DrawCircleV({p.x, p.y - 27 - bob}, 4, Color{235, 225, 200, 255});
         DrawLineEx({p.x + 4, p.y - 18 - bob}, {p.x + 4 + sd.x * 14, p.y - 26 - bob}, 2, BROWN);
-        if (u.type == KNIGHT) {   // heavy cavalry: plate armour, horse barding in the team colour, long lance, plume
+        {   // heavy cavalry: plate armour, horse barding in the team colour, long lance, plume
             DrawEllipse((int)p.x, (int)(p.y - 8 - bob), 11, 5, Color{team.r, team.g, team.b, 170});
             DrawRectangle((int)p.x - 4, (int)(p.y - 22 - bob), 8, 9, Color{175, 180, 195, 255}); DrawRectangle((int)p.x - 4, (int)(p.y - 17 - bob), 8, 2, team);
             DrawCircleV({p.x, p.y - 27 - bob}, 4.2f, Color{190, 195, 205, 255}); DrawRectangle((int)p.x - 1, (int)(p.y - 29 - bob), 2, 3, BLACK); DrawLineEx({p.x, p.y - 31 - bob}, {p.x - sd.x * 4, p.y - 36 - bob}, 2, team);
             DrawLineEx({p.x + 3, p.y - 20 - bob}, {p.x + 3 + sd.x * 22, p.y - 31 - bob}, 2, DARKBROWN); DrawCircleV({p.x + 3 + sd.x * 22, p.y - 31 - bob}, 1.8f, LIGHTGRAY);
         }
-        if (u.type == HORSE_ARCHER || u.type == CAMEL_ARCHER) {
-            DrawLineEx({p.x + sd.x * 5, p.y - 19 - bob}, {p.x + sd.x * 14, p.y - 24 - bob}, 2, BROWN);
-            DrawLineEx({p.x + sd.x * 7, p.y - 28 - bob}, {p.x + sd.x * 7, p.y - 17 - bob}, 1, GOLD);
-        }
         hpy = p.y - 38;
-    } else if ((u.type == RAM || u.type == DEMOLISHER)) {  // battering ram / demolisher: roofed frame on wheels with a swinging log
+    } else if (u.type == RAM) {  // battering ram: roofed frame on wheels with a swinging log
         float sw = (u.cd > k.cd - 0.5f) ? 9.f : -3.f;
         DrawRectangle((int)p.x - 15, (int)p.y - 17, 30, 3, {95, 65, 40, 255}); DrawRectangle((int)p.x - 15, (int)p.y - 17, 30, 1, {150, 105, 60, 255});
         DrawTriangle({p.x - 16, p.y - 17}, {p.x, p.y - 28}, {p.x + 16, p.y - 17}, Color{team.r, team.g, team.b, 255});
         DrawLineEx({p.x - sd.x * 14, p.y - 12}, {p.x + sd.x * (12 + sw), p.y - 12}, 5, {120, 80, 50, 255}); DrawCircleV({p.x + sd.x * (14 + sw), p.y - 12}, 4, DARKGRAY);
         DrawCircleV({p.x - 10, p.y - 3}, 4, DARKBROWN); DrawCircleV({p.x + 10, p.y - 3}, 4, DARKBROWN); hpy = p.y - 34;
-    } else if (u.type == CATA) {
-        DrawRectangle((int)p.x - 13, (int)p.y - 11, 26, 8, k.col); DrawRectangle((int)p.x - 13, (int)p.y - 11, 26, 2, {150, 105, 60, 255});
-        DrawCircleV({p.x - 9, p.y - 2}, 5, DARKBROWN); DrawCircleV({p.x + 9, p.y - 2}, 5, DARKBROWN); DrawCircleV({p.x - 9, p.y - 2}, 2, GRAY); DrawCircleV({p.x + 9, p.y - 2}, 2, GRAY);
-        Vector2 tip = (u.cd > k.cd - 0.4f) ? Vector2{p.x + sd.x * 16, p.y - 24} : Vector2{p.x - sd.x * 12, p.y - 22};
-        DrawLineEx({p.x, p.y - 10}, tip, 3, DARKBROWN); DrawCircleV(tip, 4, DARKGRAY); DrawRectangle((int)p.x - 2, (int)p.y - 16, 4, 4, team); hpy = p.y - 32;
     } else {
         float bob = fabsf(sinf(u.anim)) * 1.5f, st = sinf(u.anim) * 3;
         DrawLineEx({p.x - 2, p.y - 5}, {p.x - 2 + st * 0.6f, p.y}, 2, DARKBROWN); DrawLineEx({p.x + 2, p.y - 5}, {p.x + 2 - st * 0.6f, p.y}, 2, DARKBROWN);
@@ -1598,21 +1895,15 @@ void drawUnit(const Unit& u) {
         case SWORD: DrawRectangle((int)p.x - 4, (int)(p.y - 23 - bob), 8, 5, LIGHTGRAY); DrawRectangle((int)p.x - 1, (int)(p.y - 26 - bob), 2, 4, RED); DrawLineEx({hx, hy}, {hx + sd.x * 10 * th, hy - 7}, 2, RAYWHITE); DrawCircleV({p.x - pr.x * 5, p.y - 10 - bob}, 5, SKYBLUE); DrawCircleLines((int)(p.x - pr.x * 5), (int)(p.y - 10 - bob), 5, DARKBLUE); break;
         case ARCHER: DrawCircleV({p.x, p.y - 21 - bob}, 4, DARKGREEN); DrawRectangle((int)(p.x - sd.x * 5), (int)(p.y - 15 - bob), 3, 8, BROWN);
             DrawLineEx({hx + sd.x * 4, hy - 8}, {hx + sd.x * 9, hy}, 1.5f, BROWN); DrawLineEx({hx + sd.x * 9, hy}, {hx + sd.x * 4, hy + 8}, 1.5f, BROWN); DrawLineV({hx + sd.x * 4, hy - 8}, {hx + sd.x * 4, hy + 8}, LIGHTGRAY); break;
-        case SLAVE: DrawLineEx({hx, hy}, {hx + sd.x * 8, hy - 6}, 3, DARKBROWN); break;
         case MACE: DrawRectangle((int)p.x - 4, (int)(p.y - 23 - bob), 8, 5, Color{150, 155, 170, 255}); DrawRectangle((int)p.x - 4, (int)(p.y - 12 - bob), 8, 3, team);
             DrawLineEx({hx, hy + 2}, {hx + sd.x * 9 * th, hy - 8}, 2, DARKBROWN); DrawCircleV({hx + sd.x * 10 * th, hy - 9}, 3.2f, DARKGRAY); DrawCircleV({p.x - pr.x * 5, p.y - 10 - bob}, 5, team); break;
         case CROSSBOW: DrawRectangle((int)p.x - 4, (int)(p.y - 23 - bob), 8, 4, Color{50, 110, 90, 255}); DrawRectangle((int)p.x - 4, (int)(p.y - 12 - bob), 8, 2, team);
             DrawLineEx({hx, hy}, {hx + sd.x * 9, hy - 2}, 2, BROWN); DrawLineEx({hx + sd.x * 5, hy - 6}, {hx + sd.x * 5, hy + 4}, 2, DARKBROWN); DrawLineEx({hx + sd.x * 5, hy - 6}, {hx + sd.x * 9, hy - 2}, 1, LIGHTGRAY); DrawLineEx({hx + sd.x * 5, hy + 4}, {hx + sd.x * 9, hy - 2}, 1, LIGHTGRAY); break;
         case ENGINEER: DrawRectangle((int)p.x - 4, (int)(p.y - 23 - bob), 8, 4, YELLOW); DrawRectangle((int)p.x - 5, (int)(p.y - 19 - bob), 10, 1, GOLD); DrawRectangle((int)p.x - 4, (int)(p.y - 9 - bob), 8, 2, BROWN);
             { float sw = (u.anim * 3.f - floorf(u.anim * 3.f)) > 0.5f ? 5.f : 0.f; DrawLineEx({hx, hy}, {hx + sd.x * 6, hy - 6 - sw * 0.4f}, 2, DARKBROWN); DrawRectangle((int)(hx + sd.x * 6) - 3, (int)(hy - 8 - sw * 0.4f), 6, 4, GRAY); } break;
-        case EARCHER: DrawCircleV({p.x, p.y - 21 - bob}, 4.5f, {235, 225, 200, 255});
-            DrawLineEx({hx + sd.x * 4, hy - 8}, {hx + sd.x * 9, hy}, 1.5f, BROWN); DrawLineEx({hx + sd.x * 9, hy}, {hx + sd.x * 4, hy + 8}, 1.5f, BROWN); DrawLineV({hx + sd.x * 4, hy - 8}, {hx + sd.x * 4, hy + 8}, LIGHTGRAY); break;
-        case ARAB_SWORD: case ARAB_GUARD: DrawRectangle((int)p.x - 4, (int)(p.y - 23 - bob), 8, 5, Color{185, 145, 85, 255}); DrawLineEx({hx, hy}, {hx + sd.x * (u.type == ARAB_GUARD ? 13 : 10) * th, hy - 8}, 2.5f, LIGHTGRAY); DrawCircleV({p.x - pr.x * 5, p.y - 10 - bob}, 5, GOLD); break;
         case LONGBOW: case PIKEMAN: DrawRectangle((int)p.x - 4, (int)(p.y - 23 - bob), 8, 4, LIGHTGRAY); DrawLineEx({hx, hy}, {hx + sd.x * 12, hy - 9}, 2, BROWN); break;
-        case ESWORD: DrawCircleV({p.x, p.y - 21 - bob}, 4.5f, {40, 30, 30, 255}); DrawRectangle((int)p.x - 3, (int)(p.y - 19 - bob), 6, 2, BLACK);
-            DrawLineEx({hx, hy}, {hx + sd.x * 10 * th, hy - 7}, 2, RAYWHITE); DrawCircleV({p.x - pr.x * 5, p.y - 10 - bob}, 5, MAROON); break;
         }
-        if (u.enemy && u.type != ESWORD && u.type != SLAVE) DrawRectangle((int)p.x - 4, (int)(p.y - 15 - bob), 8, 2, {240, 230, 200, 255});
+        if (u.enemy) DrawRectangle((int)p.x - 4, (int)(p.y - 15 - bob), 8, 2, {240, 230, 200, 255});
     }
     if (u.hp < k.hp || u.sel) { DrawRectangle((int)p.x - 9, (int)hpy, 18, 3, DARKGRAY); DrawRectangle((int)p.x - 9, (int)hpy, (int)(18 * min(1.f, u.hp / k.hp)), 3, u.enemy ? RED : LIME); }
     if (u.sel && !u.enemy) {
@@ -1636,6 +1927,16 @@ void hullShadow(vector<Vector2> p, Color c) {  // fills the convex hull of the p
 void drawGround() {
     for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
         Vector2 cc0 = iso((x + 0.5f) * TS, (y + 0.5f) * TS); if (!inView(cc0, 50)) continue;
+        if (terrOk) {   // textured isometric terrain tiles
+            int me0 = ter[y][x], base, n; float hv = hsh(x * 7 + 3, y * 13 + 5);
+            switch (me0) { case 0: base = T_SAND; n = T_SAND_N; break; case 1: base = T_GRASS; n = T_GRASS_N; break; case 3: base = T_WATER; n = T_WATER_N; break;
+                           default: if (hv > 0.45f) { base = T_STEPPE; n = T_STEPPE_N; } else { base = T_DIRT; n = T_DIRT_N; } }
+            int idx = base + (int)(hsh(x * 31 + 7, y * 17 + 11) * n) % n; Vector2 tp = iso(x * TS, y * TS); float W = 50.f, Hh = W * 136.f / 176.f;
+            Color tc = WHITE; if (me0 == 3) { float s = 0.92f + 0.08f * sinf(gtime * 1.4f + x * 0.7f + y * 0.5f); tc = {(unsigned char)(255 * s), (unsigned char)(255 * s), 255, 255}; }
+            DrawTexturePro(TERR_ATLAS, Rectangle{(idx % 8) * 176.f, (idx / 8) * 136.f, 176.f, 136.f}, Rectangle{tp.x - W / 2, tp.y - 1.f, W, Hh}, Vector2{0, 0}, 0, tc);
+            if (me0 == 3 && cfg.detail && hv > 0.6f) { float yy = tp.y + 12 + sinf(gtime * 2 + x) * 2; DrawLineV({tp.x - 7, yy}, {tp.x + 6, yy}, Color{215, 240, 250, 110}); }
+            continue;
+        }
         Vector2 t = iso(x * TS, y * TS), r = iso((x + 1) * TS, y * TS), b = iso((x + 1) * TS, (y + 1) * TS), l = iso(x * TS, (y + 1) * TS), c = lerpV(t, b, 0.5f);
         float h = hsh(x, y), sn = 0.5f + 0.25f * sinf(x * 0.45f + 1.3f) * cosf(y * 0.37f) + 0.25f * sinf((x + y) * 0.21f);
         int me = ter[y][x], wn = 0; float R = 0, G = 0, Bb = 0, W = 0;
@@ -1671,6 +1972,26 @@ void drawGround() {
     }
 }
 
+void drawFx() {
+    for (auto& f : FXL) {
+        int fr = min(FX_COUNT[f.set] - 1, (int)(f.t * FX_FPS[f.set])); const Texture2D& t = FX2[FX_FIRST[f.set] + fr]; if (!t.id) continue;
+        Vector2 g = iso(f.x, f.y); if (!inView(g, 60)) continue; float w = FX_W[f.set] * f.sc; unsigned char a = (unsigned char)(255 * (f.set == 0 ? max(0.f, 1.f - f.t * FX_FPS[0] / 7.f) : 1.f));
+        drawSprite(t, g.x, g.y - f.z + (f.set == 3 ? 4.f : 8.f), w, 0, false, Color{255, 255, 255, a});
+    }
+}
+// scenery from the animals sheet: cacti, dry bushes, palms on sand; flowers, ferns, bushes on grass
+int decorAt(int x, int y) {
+    if (!unitsOk || occ[y][x] != -1 || ter[y][x] == 3) return -1; if (x < 14 && y > 9 && y < 25) return -1;
+    float h = hsh(x * 5 + 1, y * 11 + 3), v = hsh(x * 3 + 2, y * 7 + 9); int me = ter[y][x];
+    if (me == 1) { if (h < 0.05f) { static const int G[5] = {45, 56, 57, 53, 51}; return G[(int)(v * 5) % 5]; } return -1; }
+    if (h < 0.035f) { static const int D[11] = {31, 32, 33, 34, 35, 36, 37, 38, 40, 41, 42}; return D[(int)(v * 11) % 11]; }
+    if (h > 0.993f) { static const int Pm[3] = {29, 30, 39}; return Pm[(int)(v * 3) % 3]; }
+    return -1;
+}
+void drawDecor(int x, int y, int idx) {
+    const Texture2D& t = AN2[idx]; if (!t.id) return; Vector2 g = iso((x + 0.5f) * TS, (y + 0.5f) * TS);
+    float sc = (idx == 29 || idx == 30 || idx == 39) ? 0.3f : (idx >= 56 ? 0.22f : ((idx == 45 || idx == 53 || idx == 51) ? 0.2f : 0.26f)); drawSprite(t, g.x, g.y + 6, t.width * sc, 0);
+}
 void drawParts() {  // dust, sparks, smoke, debris
     for (auto& q : PT) {
         Vector2 g = iso(q.x, q.y), s = {g.x, g.y - q.z}; float f = max(0.f, q.life / q.max);
@@ -1718,6 +2039,8 @@ void applyDisplay() {
 void applyFilters() {
     auto f = [](Texture2D& t) { if (t.id) SetTextureFilter(t, cfg.smooth ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT); };
     for (int i = 0; i < NSPR; i++) f(SP[i].t); for (int i = 0; i < 8; i++) f(TREE[i].t); for (int i = 0; i < 14; i++) f(ROCK[i].t); for (int k = 0; k < 5; k++) for (int j = 0; j < 5; j++) f(WTEX[k][j]);
+    for (int v = 0; v < 3; v++) for (int i = 0; i < 9; i++) { f(SHEEP_WALK[v][i]); f(SHEEP_DIE[v][i]); }
+    if (menuBgOk) SetTextureFilter(MENU_BG, TEXTURE_FILTER_TRILINEAR);
 }
 
 // ---------------- UI helpers ----------------
@@ -1782,16 +2105,20 @@ const int T_QTYS[5] = {1, 10, 20, 50, 100};
 const int A_LIMS[4] = {10, 20, 50, 100};
 bool isMarketOpen() { return openB == -2 || (openB >= 0 && B[openB].type == MARKET); }
 bool isPopupOpen() { return openB == -2 || openB >= 0; }
-const int* rosterOf(int bt, int& n) {
-    n = bt == BARRACKS ? 8 : bt == TENT ? 8 : bt == SIEGE ? 3 : bt == ENGGUILD ? 1 : 0;
-    return bt == BARRACKS ? ROSTER_BARRACKS : bt == TENT ? ROSTER_TENT : bt == SIEGE ? ROSTER_SIEGE : ROSTER_ENG;
-}
 const float MROW = 28;
 Rectangle popupRect() {
     if (isMarketOpen()) return {SW - 644.f, 32.f, 636.f, 76 + NG * MROW + 8};
+    if (B[openB].type == TENT) return {SW - 640.f, 14.f, 632.f, 500.f};
     int n; rosterOf(B[openB].type, n);
     return {SW - 400.f, 32.f, 392.f, 44.f + n * 30};
 }
+// War Tent layout helpers (3 x 4 grid of unit cards and the queue strip underneath)
+const int TC_W = 198, TC_H = 70, TC_GX = 6, TC_GY = 5;
+Rectangle tentCardRect(Rectangle pr, int i) {
+    int col = i % 3, row = i / 3;
+    return {pr.x + 8 + col * (TC_W + TC_GX), pr.y + 46 + row * (TC_H + TC_GY), (float)TC_W, (float)TC_H};
+}
+Rectangle tentQueueRect(Rectangle pr) { return {pr.x + 8, pr.y + 46 + 4 * (TC_H + TC_GY) + 4, pr.width - 16, 96}; }
 bool popupClick(Vector2 m) {
     Rectangle pr = popupRect(); if (!CheckCollisionPointRec(m, pr)) return false;
     bool mk = isMarketOpen(), sh = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
@@ -1826,6 +2153,23 @@ bool popupClick(Vector2 m) {
         }
         return true;
     }
+    if (B[openB].type == TENT) {   // 12-card grid: left-click queues one, Shift queues five
+        if (CheckCollisionPointRec(m, Rectangle{pr.x + pr.width - 32, pr.y + 6, 24, 24})) { openB = -1; return true; }
+        int n; const int* r = rosterOf(TENT, n);
+        for (int i = 0; i < n; i++) if (CheckCollisionPointRec(m, tentCardRect(pr, i))) {
+            tentEnqueue(openB, r[i], sh ? 5 : 1); return true;
+        }
+        Rectangle qr = tentQueueRect(pr);
+        if (CheckCollisionPointRec(m, qr) && !B[openB].qti.empty()) {   // right side "x" buttons cancel a queued recruit
+            int first = 0, show = min(5, (int)B[openB].qti.size());
+            for (int k = 0; k < show; k++) {
+                float y = qr.y + 25 + k * 14;
+                if (CheckCollisionPointRec(m, Rectangle{qr.x + qr.width - 20, y - 2, 18, 14})) { tentCancel(openB, k); return true; }
+            }
+            (void)first;
+        }
+        return true;
+    }
     int n; const int* r = rosterOf(B[openB].type, n);
     for (int i = 0; i < n; i++) {
         float y = pr.y + 34 + i * 30;
@@ -1833,6 +2177,7 @@ bool popupClick(Vector2 m) {
     }
     return true;
 }
+float drawWrapped(const string& s, float x, float y, float w, int fs, Color c);   // defined with the advisor overlay
 void drawPopup(Vector2 m) {
     Rectangle pr = popupRect(); bool mk = isMarketOpen();
     DrawRectangleRec(pr, Color{35, 25, 15, 242}); DrawRectangleLinesEx(pr, 2, GOLD);
@@ -1885,6 +2230,58 @@ void drawPopup(Vector2 m) {
         }
         return;
     }
+    if (B[openB].type == TENT) {   // ---- the War Tent: 12-icon grid, queue, progress, cancel, tooltips ----
+        int n; const int* r = rosterOf(TENT, n);
+        int aiHover = -1;
+        DrawText("War Tent - Recruit", (int)pr.x + 10, (int)pr.y + 8, 17, GOLD);
+        DrawText("12 desert soldiers - gold only, no weapon stock", (int)pr.x + 10, (int)pr.y + 27, 11, Color{220, 195, 145, 255});
+        mbtn({pr.x + pr.width - 32, pr.y + 6, 24, 24}, "X", true, false, 12);
+        DrawText(TextFormat("Gold %d   Peasants %d   Queue %d/24   Click = 1   Shift+Click = 5", gold, pop, (int)B[openB].qti.size()), (int)pr.x + 330, (int)pr.y + 10, 10, RAYWHITE);
+        for (int i = 0; i < n; i++) {
+            const TInfo& t = TR[r[i]]; Rectangle c = tentCardRect(pr, i);
+            bool h = CheckCollisionPointRec(m, c), aff = gold >= t.gold && t.wood <= wood && pop > 0;
+            if (h) aiHover = i;
+            DrawRectangleRec(c, h ? Color{84, 62, 32, 255} : (i % 2 ? Color{46, 32, 20, 220} : Color{38, 26, 16, 220}));
+            DrawRectangleLinesEx(c, h ? 2.f : 1.f, h ? GOLD : Color{120, 95, 55, 255});
+            int ai = arIndex(t.unit);
+            if (ai >= 0 && ARSPR[ai][0].id) drawSprite(ARSPR[ai][0], c.x + 25, c.y + 59, 0, 46, false, aff ? WHITE : GRAY);
+            DrawText(t.name, (int)c.x + 50, (int)c.y + 5, 11, aff ? RAYWHITE : GRAY);
+            DrawText(TextFormat("%dg  %.1fs", t.gold, t.time), (int)c.x + 50, (int)c.y + 20, 11, aff ? GOLD : RED);
+            DrawText(TextFormat("HP %d  DMG %d  ARM %d", (int)UINFO[t.unit].hp, (int)UINFO[t.unit].dmg, UINFO[t.unit].armor), (int)c.x + 50, (int)c.y + 35, 9, Color{205, 195, 175, 255});
+            DrawText(TextFormat("RNG %d  SPD %d  %s", (int)UINFO[t.unit].range, (int)UINFO[t.unit].speed, UINFO[t.unit].range > 30 ? "ranged" : "melee"), (int)c.x + 50, (int)c.y + 47, 9, Color{170, 160, 140, 255});
+        }
+        Rectangle qr = tentQueueRect(pr);
+        DrawRectangleRec(qr, Color{22, 15, 9, 220}); DrawRectangleLinesEx(qr, 1, Color{120, 95, 55, 255});
+        float lx = qr.x + 6, rx2 = qr.x + qr.width * 0.58f;
+        DrawText(TextFormat("Training Queue (%d)", (int)B[openB].qti.size()), (int)lx, (int)qr.y + 5, 12, GOLD);
+        if (B[openB].qti.empty()) DrawText("Queue is empty - click a unit card above.", (int)lx, (int)qr.y + 26, 10, LIGHTGRAY);
+        else {
+            int show = min(5, (int)B[openB].qti.size());
+            for (int k = 0; k < show; k++) {
+                int ti = B[openB].qti[k]; const TInfo& t = TR[ti];
+                float y = qr.y + 25 + k * 14;
+                if (k == 0) {
+                    float dur = max(0.2f, t.time), prog = min(1.f, B[openB].qT / dur);
+                    DrawText(TextFormat("Training: %s", t.name), (int)lx, (int)y, 10, RAYWHITE);
+                    DrawRectangle((int)lx + 148, (int)y + 1, 150, 7, Color{55, 42, 26, 255});
+                    DrawRectangle((int)lx + 148, (int)y + 1, (int)(150 * prog), 7, Color{90, 190, 80, 255});
+                    DrawText(TextFormat("%.1f / %.1fs", B[openB].qT, dur), (int)lx + 303, (int)y, 9, Color{210, 200, 170, 255});
+                } else {
+                    DrawText(TextFormat("%d. %s", k + 1, t.name), (int)lx + 8, (int)y, 10, Color{200, 190, 170, 255});
+                }
+                mbtn({qr.x + qr.width - 20, y - 2, 18, 14}, "x", true, false, 10);
+            }
+        }
+        DrawLine((int)rx2 - 6, (int)qr.y + 4, (int)rx2 - 6, (int)(qr.y + qr.height - 4), Color{90, 70, 40, 255});
+        DrawText("Unit Info", (int)rx2 + 4, (int)qr.y + 5, 12, GOLD);
+        if (aiHover >= 0) {
+            const TInfo& t = TR[r[aiHover]];
+            DrawText(t.name, (int)rx2 + 4, (int)qr.y + 21, 11, RAYWHITE);
+            drawWrapped(AR_DESC[arIndex(t.unit)], rx2 + 4, qr.y + 35, qr.x + qr.width - rx2 - 10, 9, Color{220, 210, 190, 255});
+        } else DrawText("Hover a card to read its description.", (int)rx2 + 4, (int)qr.y + 24, 9, LIGHTGRAY);
+        DrawText("Progress bar on top: x cancels and refunds. Queued units spawn beside the tent.", (int)lx, (int)(qr.y + qr.height - 13), 9, Color{180, 170, 150, 255});
+        return;
+    }
     int n; const int* r = rosterOf(B[openB].type, n);
     DrawText(TextFormat("%s - Recruit", INFO[B[openB].type].name), (int)pr.x + 10, (int)pr.y + 8, 16, GOLD);
     DrawText("x1", (int)pr.x + 236, (int)pr.y + 14, 10, LIGHTGRAY); DrawText("x5", (int)pr.x + 292, (int)pr.y + 14, 10, LIGHTGRAY); DrawText("ALL", (int)pr.x + 345, (int)pr.y + 14, 10, LIGHTGRAY);
@@ -1900,22 +2297,19 @@ void drawPopup(Vector2 m) {
 // ---------------- HUD ----------------
 const char* RN[4] = {"None", "Half", "Full", "Double"};
 int hudTab = 0;
-// Six classic RTS building pages. Every entry maps to an existing gameplay building type.
-const int TABS[6][9] = {
-    {HOUSE, INN, MARKET, CHURCH, -1, -1, -1, -1, -1},                         // Popular
-    {GRANARY, APPLE, WHEAT, GRAPE, DATE, MILL, BAKERY, HUNTER, GARDEN},       // Food
-    {WOOD, QUARRY, IRON, STORAGE, -1, -1, -1, -1, -1},                       // Resources
-    {FLETCHER, POLE, SMITH, WINERY, CANDLE, -1, -1, -1, -1},                 // Industry
-    {BARRACKS, TENT, SIEGE, ENGGUILD, HEALER, -1, -1, -1, -1},               // Military
-    {WALL, TOWER, RTOWER, GATE, -1, -1, -1, -1, -1}                         // Castle
-};
-const char* TABN[6] = {"Popular", "Food", "Resources", "Industry", "Military", "Castle"};
+const int TABS[5][9] = {{WHEAT, APPLE, GRAPE, DATE, MILL, BAKERY, GRANARY, STORAGE, HUNTER},
+                        {WOOD, QUARRY, IRON, FLETCHER, POLE, SMITH, WINERY, CANDLE, -1},
+                        {HOUSE, INN, CHURCH, MARKET, GARDEN, -1, -1, -1, -1},
+                        {BARRACKS, TENT, ARCHERY, STABLE, SIEGE, ENGGUILD, HEALER, -1, -1},
+                        {TOWER, RTOWER, WALL, GATE, -1, -1, -1, -1, -1}};
+const char* TABN[5] = {"Farms", "Industry", "Town", "Military", "Defense"};
 const char* DESC[NB] = {"Your main castle.", "Produces wood.", "Produces stone.", "Produces iron.",
     "Grows wheat for the Grain Mill.", "Increases population capacity.", "Makes bows from wood.", "Makes spears from wood.",
-    "Makes swords from iron.", "Recruits eight medieval infantry using weapon stocks.", "Arabic War Tent: recruits desert troops for gold only.", "A tower that fires arrows.", "A wall that blocks enemies.",
+    "Makes swords from iron.", "Recruits eight medieval infantry using weapon stocks.", "Recruits the twelve Arabic desert soldiers for gold.", "A tower that fires arrows.", "A wall that blocks enemies.",
     "A gate for your troops.", "Needs candles. Raises popularity.", "Needs wine. Raises popularity.", "Buy and sell resources.", "Grinds grain into flour.", "A stronger tower with longer range.",
     "Stores resources.", "Stores food, +2 peasants.", "Grows apples (food).", "Grows grapes for the Winery.", "Grows dates (food).", "Bakes flour into bread.",
-    "Presses grapes into wine for Inns.", "Makes candles from wood for Churches.", "Builds catapults and battering rams.", "Trains engineers who repair buildings.", "Heals your soldiers inside the green circle.", "A hunter shoots deer, rabbits and boars and brings meat.", "A peaceful garden that improves popularity."};
+    "Presses grapes into wine for Inns.", "Makes candles from wood for Churches.", "Builds battering rams.", "Trains engineers who repair buildings.", "Heals your soldiers inside the green circle.", "A hunter shoots deer, rabbits, boars and sheep and brings meat.", "A peaceful garden that improves popularity.",
+    "Trains archers, crossbowmen and longbowmen.", "Trains knights."};
 string costText(int t) {
     string s; const BInfo& in = INFO[t];
     if (in.wood) s += "W" + to_string(in.wood) + " "; if (in.stone) s += "S" + to_string(in.stone) + " "; if (in.gold) s += "G" + to_string(in.gold);
@@ -1930,7 +2324,7 @@ const float MMS = 2.5f;
 void hud(Vector2 m, bool click, int& build, Camera2D& cam) {
     int iy = MAPH; float y0 = (float)MAPH;
     DrawRectangleGradientV(0, iy, SW, HUD, Color{62, 45, 30, 255}, Color{30, 22, 14, 255}); DrawRectangle(0, iy, SW, 2, GOLD);
-    for (int t = 0; t < 6; t++) if (btn({6.f + t * 72, y0 + 6, 70, 24}, TABN[t], hudTab == t, m, click, 11)) hudTab = t;
+    for (int t = 0; t < 5; t++) if (btn({6.f + t * 72, y0 + 6, 70, 24}, TABN[t], hudTab == t, m, click, 12)) hudTab = t;
     const char* tip = "Pick a building, then click the map. Right-click cancels.";
     for (int i = 0; i < 9 && TABS[hudTab][i] >= 0; i++) {
         int bt = TABS[hudTab][i]; Rectangle r = {6.f + i * 62, y0 + 34, 60, 62}; bool aff = affordable(bt), h = CheckCollisionPointRec(m, r);
@@ -1946,8 +2340,10 @@ void hud(Vector2 m, bool click, int& build, Camera2D& cam) {
     }
     DrawText(tip, 8, iy + 100, 12, Color{235, 220, 175, 255});
     int cnt[NU] = {0}, sel = 0; for (auto& u : U) if (!u.enemy) { cnt[u.type]++; if (u.sel) sel++; }
-    DrawText(TextFormat("Army: Ar %d Cb %d Sp %d Mc %d Sw %d Kn %d HA %d Eng %d Cat %d Ram %d | Selected %d", cnt[ARCHER], cnt[CROSSBOW], cnt[SPEAR], cnt[MACE], cnt[SWORD], cnt[KNIGHT], cnt[HORSE_ARCHER], cnt[ENGINEER], cnt[CATA], cnt[RAM], sel), 8, iy + 118, 12, RAYWHITE);
-    DrawText("Train: Q archer Z crossbow W spear D mace E sword K knight  |  Shift = train ALL, Ctrl = train 5", 8, iy + 134, 11, Color{255, 225, 150, 255});
+    int arabTotal = 0; for (int t = AR_ARCHER; t <= AR_ENGINEER; t++) arabTotal += cnt[t];
+    DrawText(TextFormat("Army: Ar %d Cb %d Sp %d Mc %d Sw %d Kn %d Lb %d Pk %d Eng %d Ram %d | Arab %d | Selected %d",
+        cnt[ARCHER], cnt[CROSSBOW], cnt[SPEAR], cnt[MACE], cnt[SWORD], cnt[KNIGHT], cnt[LONGBOW], cnt[PIKEMAN], cnt[ENGINEER], cnt[RAM], arabTotal, sel), 8, iy + 118, 12, RAYWHITE);
+    DrawText("Train: Q archer Z crossbow W spear D mace E sword K knight | War Tent: 12-icon recruit grid, queue and progress", 8, iy + 134, 11, Color{255, 225, 150, 255});
     DrawText("Arrows/edges scroll, wheel zoom, C home, V next enemy, A select all, O options, H help, F1 advisor", 8, iy + 148, 10, LIGHTGRAY);
     // economy panel
     Rectangle ep = {572.f, y0 + 4, 218, 152}; DrawRectangleRec(ep, Color{0, 0, 0, 70}); DrawRectangleLinesEx(ep, 1, Color{150, 125, 90, 255});
@@ -2007,6 +2403,7 @@ void drawSelectionInfo(Vector2 m) {
     DrawText(TextFormat("HP: %.0f / %d", b.hp, INFO[b.type].hp), 18, 116, 11, LIGHTGRAY);
 }
 
+int iconFor(const char* n) { string s = n; if (s == "Wood") return 0; if (s == "Stone") return 1; if (s == "Iron") return 2; if (s == "Gold") return 3; if (s == "Bread") return 4; if (s == "Apples") return 5; if (s == "Meat") return 6; if (s == "Bows") return 11; if (s == "Swords") return 12; return -1; }
 void topBar() {
     DrawRectangle(0, 0, SW, 26, Color{25, 18, 10, 220}); DrawRectangle(0, 26, SW, 1, GOLD);
     struct R { const char* n; int v; Color c; };
@@ -2014,7 +2411,9 @@ void topBar() {
                 {"Dates", dates, {190, 110, 40, 255}}, {"Meat", meat, {205, 95, 75, 255}}, {"Wine", wine, {140, 50, 120, 255}}, {"Candles", candles, {250, 235, 170, 255}}, {"Bows", bows, {200, 170, 110, 255}},
                 {"Spears", spears, {110, 160, 210, 255}}, {"Swords", swords, LIGHTGRAY}};
     int x = 6;
-    for (auto& r : rs) { DrawRectangle(x, 8, 9, 9, r.c); DrawRectangleLines(x, 8, 9, 9, BLACK); const char* t = TextFormat("%s %d", r.n, r.v); DrawText(t, x + 12, 6, 13, RAYWHITE); x += 12 + MeasureText(t, 13) + 6; }
+    for (auto& r : rs) { int ic = iconFor(r.n); bool has = ic >= 0 && IC2[ic].id; const char* t = has ? TextFormat("%d", r.v) : TextFormat("%s %d", r.n, r.v);
+        if (has) drawSprite(IC2[ic], x + 9, 24, 0, 17); else { DrawRectangle(x, 8, 9, 9, r.c); DrawRectangleLines(x, 8, 9, 9, BLACK); }
+        DrawText(t, x + (has ? 21 : 12), 6, 13, RAYWHITE); x += (has ? 21 : 12) + MeasureText(t, 13) + 8; }
 }
 
 void drawAdvisor(Vector2 m, bool click) {
@@ -2053,6 +2452,12 @@ void drawShadows() {
     for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) if (occ[y][x] == -2) { Vector2 p = iso((x + 0.5f) * TS, (y + 0.5f) * TS); if (!inView(p, 40)) continue; DrawEllipse((int)p.x + 9, (int)p.y + 1, 13, 5, Color{0, 0, 0, 50}); }
 }
 
+void drawCursor(Vector2 m, bool gameMap, bool overEnemy, bool placing) {   // custom cursors from the UI sheet
+    if (m.x < 0 || m.y < 0 || m.x > SW || m.y > SH) return;
+    if (gameMap && (overEnemy) && UIX[28].id) drawSprite(UIX[28], m.x + 10, m.y + 26, 0, 26);                 // sword over an enemy
+    else if (gameMap && UIX[30].id) { const Texture2D& t = placing ? UIX[30] : UIX[29]; drawSprite(t, m.x, m.y + 11, 0, 22); }   // aiming reticle on the map
+    else if (UIX[27].id) drawSprite(UIX[27], m.x + 12, m.y + 28, 0, 28);                                    // gauntlet on menus and the HUD
+}
 void presentFrame() {   // fill the complete display; the render texture is stretched to the current output size
     BeginDrawing(); ClearBackground(BLACK);
     DrawTexturePro(screenRT.texture, Rectangle{0, 0, (float)SW, -(float)SH}, Rectangle{0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()}, Vector2{0, 0}, 0, WHITE);
@@ -2097,8 +2502,8 @@ const char* HELP_T[NHELP] = {"Basics", "Economy", "Food and Faith", "Army", "Cas
 const char* HELP_TXT[NHELP] = {
 "GOAL\nDestroy the keep of every enemy lord. If your own keep falls, you lose.\n\nCAMERA\nArrow keys or move the mouse to the screen edge to scroll.\nMouse wheel zooms. C = back to your keep, V = look at the next enemy castle.\n\nSOLDIERS\nDrag a box (or click) to select soldiers. A = select all.\nRight-click the ground to move. Right-click an enemy building to attack it.\n\nBUILDING\nPick a tab at the bottom (Farms, Industry, Town, Military, Defense), click a building,\nthen click the map. Green = free, red = blocked. Right-click or Esc cancels.\n\nOTHER\nP = pause, Tab = game speed, O = options, F1 = advisor report, F11 = full screen.",
 "PEASANTS\nPeasants come to your keep when people like you (popularity 50+). Houses give room for 8 more.\nEvery farm, mine and workshop needs one free peasant to work (green dot = working).\n\nGOLD AND TAX\nTax (+/- keys or the HUD) gives gold every 5 seconds but lowers popularity.\nGold pays for soldiers and some buildings (Inn, Church, Winery, siege...).\n\nRESOURCES\nWoodcutter = wood, Quarry = stone, Iron Mine = iron.\nFletcher turns wood into bows, Poleturner into spears, Blacksmith turns iron into swords.\n\nMARKET (T)\nBuy and sell goods. Auto-Trade can keep your stocks topped up for you.\n\nPOPULARITY\nGood food, a happy Inn and a lit Church raise it. Hunger and high tax lower it.\nBelow 30% peasants leave - above 75% they arrive quickly.",
-"FOOD CHAINS (you need food or your people starve!)\nWheat Farm -> Grain Mill (grain to flour) -> Bakery (flour to bread).\nApple Orchard -> apples.   Date Farm -> dates.\nEating several kinds of food gives a small popularity bonus. Use [ ] to change rations.\n\nINN\nGrape Farm -> Winery (grapes to wine) -> Inn.\nEach Inn drinks 1 wine per 5 seconds and then raises popularity (+6).\nNo wine = no bonus (the dot above the Inn turns red).\n\nCHURCH\nCandle Maker (burns wood) -> candles -> Church.\nEach Church burns 1 candle per 5 seconds and raises popularity (+7).\n\nHUNTER'S HUT: a hunter shoots deer, rabbits and boars and butchers them into meat (food).\nThe Advisor (F1) shows all your stocks, popularity and army at a glance.",
-"BARRACKS: 8 medieval troops. Weapon stock is required; prices are cheaper.\nWAR TENT: 8 Arabic-only troops. Recruit with gold only, no weapon stock.\nCamel Archer costs 100 gold and is stronger than a Horse Archer.\nSIEGE WORKSHOP: Catapult, Battering Ram and Demolisher.\nENGINEER GUILD: Engineers repair damaged buildings.\nHEALER: heals soldiers standing inside its green circle.\n\nTRAINING\nClick a Barracks or War Tent to open its recruit menu. Use x1, x5 or All.\nEach soldier needs a free peasant. Building prices are capped at 20 wood and 50 stone.\n\nTIP: archers behind walls and towers are very strong. Engineers keep the walls alive.",
+"FOOD CHAINS (you need food or your people starve!)\nWheat Farm -> Grain Mill (grain to flour) -> Bakery (flour to bread).\nApple Orchard -> apples.   Date Farm -> dates.\nEating several kinds of food gives a small popularity bonus. Use [ ] to change rations.\n\nINN\nGrape Farm -> Winery (grapes to wine) -> Inn.\nEach Inn drinks 1 wine per 5 seconds and then raises popularity (+6).\nNo wine = no bonus (the dot above the Inn turns red).\n\nCHURCH\nCandle Maker (burns wood) -> candles -> Church.\nEach Church burns 1 candle per 5 seconds and raises popularity (+7).\n\nHUNTER'S HUT: a hunter shoots deer, rabbits, boars and sheep and butchers them into meat (food).\nThe Advisor (F1) shows all your stocks, popularity and army at a glance.",
+"BARRACKS: 8 medieval troops. Weapon stock is required; prices are cheaper.\nWAR TENT: the only building that recruits the 12 NEW Arabic soldiers. Gold only, no weapon stock.\nEach recruit takes time: it enters the tent's queue, shows a progress bar, and can be cancelled for a full refund.\nThe 12 desert soldiers are: Archer, Spearman, Saracen Swordsman, Armored Maceman, Royal Guard, Hashashin,\nHorse Archer, Camel Archer, Desert Cavalry, Armored Crossbow, Herbalist and Sapper.\nSIEGE WORKSHOP: Battering Ram.\nENGINEER GUILD: Engineers repair damaged buildings.\nHEALER: heals soldiers standing inside its green circle.\n\nTRAINING\nClick a Barracks or the War Tent to open its recruit menu.\nBarracks uses x1, x5 or All and is instant. The War Tent shows 12 icons; click one to queue it (Shift = queue 5).\nEach soldier needs a free peasant. Building prices are capped at 20 wood and 50 stone.\n\nTIP: archers behind walls and towers are very strong. Engineers keep the walls alive.",
 "YOUR CASTLE\nWalls block enemies. Gates let your own soldiers through. Towers and Round Towers shoot arrows.\nEngineers (Engineer Guild) repair walls and towers between attacks.\n\nTHE ENEMY LORDS\nEach lord starts with only a keep and BUILDS his own castle - every lord builds a different one.\nHe earns his own gold, trains soldiers in his barracks and tents, and gathers them in front of\nhis gate. When his army is big enough he sends it to attack you (a horn warns you!).\nIf his army or castle is destroyed he rebuilds, so hit his keep before he gets too strong.\n\nHARD MISSIONS\nLater missions have 2 or 3 enemy lords at once; the final mission has ELEVEN. Defeating a lord destroys his castle.\nPress V to look at each castle. Attack the weakest first, and keep a strong defence at home.",
 "MOUSE\nLeft click: select / place building / press buttons    Right click: move or attack\nDrag: box select\n\nKEYBOARD\nArrows: scroll   Wheel: zoom   C: home   V: next enemy castle\nA: select all   Q W E D Z K: train (Shift = all, Ctrl = 5)\nT: market   P: pause   Tab: speed   - and =: tax   [ and ]: rations\nO: options   F1: advisor   H: this help   F11: full screen   Esc: close / cancel\nF9: cheat menu (only when Options > Cheats is ON)"};
 int helpPage = 0;
@@ -2193,6 +2598,8 @@ void drawVictoryLogo(float t, bool tutorial) {
     DrawRectangle(0, 0, SW, MAPH, Color{0, 0, 0, (unsigned char)(150 * k)});
     Vector2 c = {SW / 2.f, 168};
     for (int i = 0; i < 18; i++) { float ang = i * 0.349f + t * 0.25f, w = 0.075f; tri2(c, {c.x + cosf(ang - w) * 340 * s, c.y + sinf(ang - w) * 340 * s}, {c.x + cosf(ang + w) * 340 * s, c.y + sinf(ang + w) * 340 * s}, Color{255, 215, 90, (unsigned char)(34 * k)}); }
+    if (UIX[16].id) drawSprite(UIX[16], c.x, 285.f, 0, 265.f * s);   // the supplied VICTORY wreath
+    else {
     for (int sg = -1; sg <= 1; sg += 2) {   // crossed swords
         Vector2 top = {c.x - sg * 112 * s, c.y - 78 * s}, bot = {c.x + sg * 112 * s, c.y + 86 * s};
         DrawLineEx(top, bot, 11 * s, Color{196, 202, 214, 255}); DrawLineEx(top, bot, 3 * s, Color{240, 244, 252, 255});
@@ -2209,7 +2616,8 @@ void drawVictoryLogo(float t, bool tutorial) {
     DrawRectangleRec(rb, Color{176, 28, 28, 255}); DrawRectangleRec({rb.x, rb.y, rb.width, 6 * s}, Color{214, 66, 54, 255}); DrawRectangleLinesEx(rb, 3 * s, GOLD);
     const char* txt = "VICTORY!"; int fs = (int)(48 * s), tw = MeasureText(txt, fs);
     DrawText(txt, (int)(c.x - tw / 2.f) + 3, (int)(rb.y + rh / 2 - fs / 2.f) + 3, fs, Color{60, 8, 8, 255}); DrawText(txt, (int)(c.x - tw / 2.f), (int)(rb.y + rh / 2 - fs / 2.f), fs, Color{255, 226, 110, 255});
-    const char* sub = tutorial ? "Tutorial complete - well done, my lord!" : "All enemy lords have been defeated!"; DrawText(sub, (int)(c.x - MeasureText(sub, 20) / 2.f), (int)(rb.y + rh + 18 * s), 20, Color{255, 236, 170, 255});
+    }
+    { const char* sub = tutorial ? "Tutorial complete - well done, my lord!" : "All enemy lords have been defeated!"; float sy = UIX[16].id ? 292.f : c.y + 80 * s + 60 * s + 18 * s; DrawText(sub, (int)(c.x - MeasureText(sub, 20) / 2.f), (int)sy, 20, Color{255, 236, 170, 255}); }
     for (int i = 0; i < 70 && t > 0.3f; i++) {   // confetti
         float sp = 40 + hrand(i, 2) * 90, x = hrand(i, 1) * SW + sinf(t * 2 + i) * 14, y = fmodf(hrand(i, 3) * MAPH + (t - 0.3f) * sp, (float)MAPH); Color cc[5] = {{255, 215, 80, 255}, {230, 70, 60, 255}, {80, 170, 240, 255}, {110, 210, 110, 255}, {240, 240, 240, 255}};
         DrawRectangle((int)x, (int)y, 5, 3 + (i % 3), cc[i % 5]);
@@ -2245,64 +2653,363 @@ void drawCheatMenu(Vector2 m, bool click) {
     if (btn({pr.x + pr.width - 150, pr.y + pr.height - 52, 130, 36}, "Close (F9)", false, m, click, 17)) cheatOpen = false;
 }
 
+// ---------------- main menu presentation (Kings of Mesopotamia) ----------------
+const Color MENU_GOLD = {246, 201, 94, 255};
+const Color MENU_GOLD_DIM = {184, 138, 58, 255};
+const Color MENU_PAPER = {228, 210, 176, 255};
+
+float menuTextW(const char* s, float fs, float sp) { return MeasureTextEx(GetFontDefault(), s, fs, sp).x; }
+void menuTextShadow(const char* s, float x, float y, float fs, float sp, Color c) {
+    DrawTextEx(GetFontDefault(), s, {x + 2, y + 2}, fs, sp, Color{0, 0, 0, 170});
+    DrawTextEx(GetFontDefault(), s, {x, y}, fs, sp, c);
+}
+void menuDiamond(float x, float y, float r, Color c) { DrawPoly({x, y}, 4, r, 45.f, c); }
+
+void drawMenuBackdrop() {   // warm Mesopotamian dusk, framed like the reference art
+    if (SP[S_MAPBG].ok) {
+        const Texture2D& t = SP[S_MAPBG].t;
+        float sw = (float)t.width, sh = (float)t.height, sc = max(SW / sw, SH / sh);
+        Rectangle src = {(sw - SW / sc) * 0.5f, (sh - SH / sc) * 0.5f, SW / sc, SH / sc};
+        DrawTexturePro(t, src, {0, 0, (float)SW, (float)SH}, {0, 0}, 0, Color{205, 178, 140, 255});
+    } else DrawRectangleGradientV(0, 0, SW, SH, Color{96, 66, 38, 255}, Color{24, 15, 8, 255});
+    DrawRectangleGradientV(0, 0, SW, SH, Color{24, 14, 6, 60}, Color{11, 6, 3, 205});
+    DrawRectangleGradientH(0, 0, SW * 0.55f, SH, Color{8, 5, 2, 120}, Color{8, 5, 2, 0});
+    DrawRectangleGradientV(0, SH - 190, SW, 190, Color{8, 5, 2, 0}, Color{7, 4, 2, 225});
+    for (int i = 0; i < 34; i++) {   // slow golden embers drifting up through the scene
+        float x = fmodf(hrand(i, 1) * SW + gtime * (3 + hrand(i, 2) * 7), (float)SW);
+        float y = SH - fmodf(hrand(i, 3) * SH + gtime * (6 + hrand(i, 4) * 16), (float)SH);
+        unsigned char a = (unsigned char)(28 + 70 * hrand(i, 5));
+        DrawCircle((int)x, (int)y, (i % 5 == 0) ? 2.f : 1.f, Color{255, 188, 92, a});
+    }
+}
+
+void drawMenuFrame() {
+    DrawRectangleLinesEx({10, 10, (float)SW - 20, (float)SH - 20}, 2, Color{176, 132, 58, 200});
+    DrawRectangleLinesEx({16, 16, (float)SW - 32, (float)SH - 32}, 1, Color{176, 132, 58, 90});
+    const float px[4] = {16, SW - 16.f, 16, SW - 16.f}, py[4] = {16, 16, SH - 16.f, SH - 16.f};
+    for (int i = 0; i < 4; i++) { menuDiamond(px[i], py[i], 7, MENU_GOLD_DIM); DrawCircle((int)px[i], (int)py[i], 2, MENU_GOLD); }
+}
+
+void drawMenuTitle() {
+    Font f = GetFontDefault();
+    const char* l1 = "KINGS OF"; float s1 = 19, sp1 = 7, w1 = menuTextW(l1, s1, sp1);
+    const char* l2 = "MESOPOTAMIA"; float s2 = 46, sp2 = 4, w2 = menuTextW(l2, s2, sp2);
+    const char* sub = "MINI STRONGHOLD"; float s3 = 13, sp3 = 6, w3 = menuTextW(sub, s3, sp3);
+    float glow = 0.5f + 0.5f * sinf(gtime * 1.1f);
+    for (int i = 7; i > 0; i--) DrawCircle(SW / 2, 96, 26.f + i * 22.f, Color{255, 172, 62, (unsigned char)(3 + 7 * glow)});
+    menuTextShadow(l1, SW / 2 - w1 / 2, 40, s1, sp1, MENU_GOLD_DIM);
+    menuTextShadow(l2, SW / 2 - w2 / 2, 67, s2, sp2, MENU_GOLD);
+    // rule under the title with a central diamond
+    DrawLineEx({SW / 2.f - 200, 129}, {SW / 2.f - 22, 129}, 1, Color{196, 152, 70, 210});
+    DrawLineEx({SW / 2.f + 22, 129}, {SW / 2.f + 200, 129}, 1, Color{196, 152, 70, 210});
+    menuDiamond(SW / 2.f - 208, 129, 4, MENU_GOLD_DIM); menuDiamond(SW / 2.f + 208, 129, 4, MENU_GOLD_DIM);
+    menuDiamond(SW / 2.f, 129, 6, MENU_GOLD); DrawCircle((int)SW / 2, 129, 2, Color{255, 238, 180, 255});
+    menuTextShadow(sub, SW / 2 - w3 / 2, 137, s3, sp3, Color{214, 190, 150, 255});
+}
+
+void drawMenuPanel() {
+    Rectangle p = {SW / 2.f - 190, 206, 380, 390};
+    DrawRectangleRec(p, Color{13, 8, 4, 168});
+    DrawRectangleLinesEx(p, 1, Color{160, 120, 60, 110});
+    DrawRectangleLinesEx({p.x + 4, p.y + 4, p.width - 8, p.height - 8}, 1, Color{160, 120, 60, 45});
+    menuDiamond(SW / 2.f, p.y - 6, 4, MENU_GOLD_DIM); menuDiamond(SW / 2.f, p.y + p.height + 6, 4, MENU_GOLD_DIM);
+}
+
+void menuItem(Rectangle r, const char* label, bool sel) {
+    Font f = GetFontDefault();
+    float fs = 22, sp = 2, tw = menuTextW(label, fs, sp);
+    float tx = r.x + (r.width - tw) / 2, ty = r.y + (r.height - fs) / 2 - 1;
+    if (sel) {
+        DrawRectangleRec({tx - 18, r.y + 4, tw + 36, r.height - 8}, Color{84, 56, 24, 120});
+        DrawRectangleLinesEx({tx - 18, r.y + 4, tw + 36, r.height - 8}, 1, Color{196, 152, 70, 130});
+        menuDiamond(tx - 30, r.y + r.height / 2, 4, MENU_GOLD);
+        menuDiamond(tx + tw + 30, r.y + r.height / 2, 4, MENU_GOLD);
+        DrawLineEx({tx - 18, r.y + r.height / 2}, {tx - 10, r.y + r.height / 2}, 1, MENU_GOLD);
+        DrawLineEx({tx + tw + 10, r.y + r.height / 2}, {tx + tw + 18, r.y + r.height / 2}, 1, MENU_GOLD);
+    }
+    menuTextShadow(label, tx, ty, fs, sp, sel ? MENU_GOLD : MENU_PAPER);
+}
+
+void drawCreditsPanel() {
+    Rectangle pr = {170, 54, 620, 570};
+    DrawRectangle(0, 0, SW, SH, Color{0, 0, 0, 130});
+    DrawRectangleRec(pr, Color{24, 16, 9, 245}); DrawRectangleLinesEx(pr, 3, MENU_GOLD_DIM);
+    DrawRectangleLinesEx({pr.x + 7, pr.y + 7, pr.width - 14, pr.height - 14}, 1, Color{176, 132, 58, 90});
+    const char* t = "CREDITS"; menuTextShadow(t, SW / 2 - menuTextW(t, 30, 4) / 2, pr.y + 22, 30, 4, MENU_GOLD);
+    DrawLineEx({pr.x + 40, pr.y + 66}, {pr.x + pr.width - 40, pr.y + 66}, 1, Color{176, 132, 58, 150});
+    const char* lines[] = {
+        "KINGS OF MESOPOTAMIA", "a Mini Stronghold production", "",
+        "Game design, programming and balance", "The Mini Stronghold team", "",
+        "Artwork, sprites and animation", "The supplied asset collection", "",
+        "Engine", "raylib - www.raylib.com", "",
+        "Music and sound effects", "The supplied audio pack", "",
+        "Special thanks", "every lord who defended a keep to the last."
+    };
+    float y = pr.y + 84;
+    for (int i = 0; i < 16; i++) {
+        float fs = (i == 0) ? 19.f : 14.f;
+        Color c = (i == 0) ? MENU_GOLD : ((lines[i][0] == 0) ? MENU_GOLD_DIM : MENU_PAPER);
+        if (i == 1) c = Color{196, 168, 128, 255};
+        if (i >= 2 && i <= 3) { DrawLineEx({SW / 2.f - 70, y + 8}, {SW / 2.f + 70, y + 8}, 1, Color{150, 112, 52, 80}); y += 6; }
+        float w = menuTextW(lines[i], fs, 1);
+        menuTextShadow(lines[i], SW / 2 - w / 2, y, fs, 1, c);
+        y += fs + 10;
+    }
+}
+
+// ---------------- native reference-image main menu ----------------
+// Normalised hit boxes (x0, y0, x1, y1) measured on the 1672 x 941 reference artwork.
+// They cover only the golden entry banners, so the artwork itself is never redrawn or altered.
+const float MENU_HIT[8][4] = {
+    {0.4220f, 0.3310f, 0.6170f, 0.3910f},   // NEW GAME
+    {0.4220f, 0.4054f, 0.6170f, 0.4660f},   // LOAD GAME
+    {0.4220f, 0.4755f, 0.6170f, 0.5390f},   // CAMPAIGN
+    {0.4220f, 0.5500f, 0.6170f, 0.6120f},   // CUSTOM BATTLE
+    {0.4220f, 0.6158f, 0.6170f, 0.6800f},   // MULTIPLAYER
+    {0.4220f, 0.6859f, 0.6170f, 0.7480f},   // OPTIONS
+    {0.4220f, 0.7528f, 0.6170f, 0.8150f},   // CREDITS
+    {0.4220f, 0.8230f, 0.6170f, 0.8840f}    // EXIT GAME
+};
+
+Rectangle menuImageRect() {   // aspect-fit: the art is never stretched, just letterboxed
+    float w = (float)GetScreenWidth(), h = (float)GetScreenHeight();
+    float s = min(w / (float)MENU_BG.width, h / (float)MENU_BG.height);
+    float dw = MENU_BG.width * s, dh = MENU_BG.height * s;
+    return {(w - dw) * 0.5f, (h - dh) * 0.5f, dw, dh};
+}
+
+Rectangle menuHitRect(Rectangle dst, int i) {
+    const float* b = MENU_HIT[i];
+    return {dst.x + b[0] * dst.width, dst.y + b[1] * dst.height,
+            (b[2] - b[0]) * dst.width, (b[3] - b[1]) * dst.height};
+}
+
+void drawNativeMenuHover(Rectangle r, bool pressed) {   // additive light keeps the dark engraved text readable
+    float pulse = 0.5f + 0.5f * sinf(gtime * 3.2f);
+    int glow = pressed ? 56 : (22 + (int)(12 * pulse));
+    BeginBlendMode(BLEND_ADDITIVE);
+    DrawRectangleRec(r, Color{(unsigned char)glow, (unsigned char)(glow * 3 / 4), (unsigned char)(glow / 3), 255});
+    BeginScissorMode((int)r.x, (int)r.y, (int)r.width, (int)r.height);
+    float sx = r.x - 90 + fmodf(gtime * 260.f, r.width + 180.f);
+    DrawRectangleGradientH((int)(sx - 70), (int)r.y, 70, (int)r.height, Color{0, 0, 0, 255}, Color{55, 40, 14, 255});
+    DrawRectangleGradientH((int)sx, (int)r.y, 70, (int)r.height, Color{55, 40, 14, 255}, Color{0, 0, 0, 255});
+    EndScissorMode();
+    EndBlendMode();
+    unsigned char ea = (unsigned char)(pressed ? 235 : 150 + (int)(45 * pulse));
+    Color edge = {255, 224, 150, ea};
+    DrawRectangleLinesEx(r, pressed ? 2.5f : 1.5f, edge);
+    DrawRectangleLinesEx({r.x - 3, r.y - 3, r.width + 6, r.height + 6}, 1, Color{255, 196, 90, 55});
+    float cy = r.y + r.height * 0.5f;
+    DrawPoly({r.x - 11, cy}, 4, 4.5f, 45.f, edge);
+    DrawPoly({r.x + r.width + 11, cy}, 4, 4.5f, 45.f, edge);
+}
+
+void drawNativeMenuCursor(Vector2 raw, float s) {
+    s = max(0.75f, s);
+    if (UIX[27].id) drawSprite(UIX[27], raw.x + 12 * s, raw.y + 28 * s, 0, 28 * s);
+    else { DrawCircle((int)raw.x, (int)raw.y, 4, WHITE); DrawCircleLines((int)raw.x, (int)raw.y, 8, Color{255, 220, 150, 180}); }
+}
+
+void drawNativeMenuNotice(Rectangle dst, const string& text, float t) {
+    if (t <= 0 || text.empty()) return;
+    float a = min(1.f, t * 2.f);
+    int fs = max(12, (int)(dst.height / 941.f * 17.f));
+    int pad = max(8, fs * 3 / 4);
+    int tw = MeasureText(text.c_str(), fs);
+    Rectangle nr = {dst.x + dst.width * 0.5f - tw * 0.5f - pad, dst.y + dst.height * 0.905f, (float)tw + pad * 2, (float)fs + pad};
+    DrawRectangleRec(nr, Color{20, 12, 6, (unsigned char)(222 * a)});
+    DrawRectangleLinesEx(nr, max(1.f, dst.height / 941.f * 1.5f), Color{220, 176, 90, (unsigned char)(215 * a)});
+    DrawText(text.c_str(), (int)(nr.x + pad), (int)(nr.y + pad * 0.5f), fs, Color{255, 226, 150, (unsigned char)(255 * a)});
+}
+
+#ifdef GAME_TEST
+// ---- automated in-game test of the twelve Arabic units (built only with -DGAME_TEST) ----
+struct ArabTest {
+    int frame = 0, phase = 0, tent = -1, enemyTent = -1;
+    int queued = 0, spawned = 0, moved = 0, combatDeaths = 0, deathTypes = 0, aiSpawned = 0;
+    bool wantUI = false, wantLineup = false, wantCombat = false, wantDeaths = false, done = false, aiChecked = false;
+    Vector2 startPos[12]; int nTracked = 0;
+    int deathSeen[12] = {0};
+};
+void arabTestReport(ArabTest& t) {
+    FILE* f = fopen("arab_test_report.txt", "w");
+    if (!f) return;
+    fprintf(f, "KINGS OF MESOPOTAMIA - 12 Arabic units automated test\n");
+    fprintf(f, "====================================================\n\n");
+    fprintf(f, "1) Sprite sheets (supplied transparent PNG frames)\n");
+    int missing = 0;
+    for (int k = 0; k < 12; k++) {
+        int ti = ROSTER_TENT[k], ai = arIndex(ti), frames = 0;
+        for (int j = 0; j < 6; j++) if (ARSPR[ai][j].id) frames++;
+        if (!ARSPR[ai][0].id) missing++;
+        fprintf(f, "   %2d. %-20s idle %4dx%-4d  frames %d/6  death: %s\n",
+                k + 1, UINFO[ti].name, ARSPR[ai][0].width, ARSPR[ai][0].height, frames,
+                ARSPR[ai][5].id ? "supplied lying-down frame" : "procedural fall/fade");
+    }
+    fprintf(f, "\n2) War Tent recruitment\n   queued: %d/12\n   spawned beside tent: %d/12\n",
+            t.queued, t.spawned);
+    fprintf(f, "\n3) Behaviour\n   selected and moved: %d/12\n   kills during combat test: %d\n   AI enemy Arabic units trained: %d\n",
+            t.moved, t.combatDeaths, t.aiSpawned);
+    fprintf(f, "\n4) Death animations observed (%d types):", t.deathTypes);
+    for (int k = 0; k < 12; k++) if (t.deathSeen[k]) fprintf(f, " %s;", UINFO[ROSTER_TENT[k]].name);
+    fprintf(f, "\n\n5) Unit stats and costs\n");
+    for (int k = 0; k < 12; k++) {
+        int ti = ROSTER_TENT[k]; const UInfo& u = UINFO[ti]; const TInfo& tr = TR[ti];
+        fprintf(f, "   %-20s HP %3d  DMG %2d  ARM %2d  RNG %3d  SPD %2d  cost %3dg  time %.1fs\n",
+                u.name, (int)u.hp, (int)u.dmg, u.armor, (int)u.range, (int)u.speed, tr.gold, tr.time);
+    }
+    bool pass = missing == 0 && t.spawned >= 12 && t.moved >= 10 && t.combatDeaths >= 1 && t.aiSpawned > 0 && t.deathTypes >= 4;
+    fprintf(f, "\nRESULT: %s\n", pass ? "PASS" : "CHECK FAILED");
+    fclose(f);
+}
+#endif
+
 int main() {
     loadSettings();
     // Always launch in full-screen mode. The player can switch to Windowed in Options for the current session.
     cfg.fullscreen = true;
+#ifdef GAME_TEST
+    cfg.fullscreen = false; cfg.winScale = 0;   // deterministic window so screenshots are stable
+#endif
     loadCampaign();
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | (cfg.vsync ? FLAG_VSYNC_HINT : 0));
-    InitWindow(WIN_W[cfg.winScale], WIN_H[cfg.winScale], "Mini Stronghold - English Edition"); SetWindowMinSize(480, 344); SetWindowPosition(20, 30); SetExitKey(KEY_NULL);
-    initAudio(); loadAssets();
+    InitWindow(WIN_W[cfg.winScale], WIN_H[cfg.winScale], "Kings of Mesopotamia - Mini Stronghold"); SetWindowMinSize(480, 344); SetWindowPosition(20, 30); SetExitKey(KEY_NULL);
+    initAudio();
+    applyDisplay();                           // enter the configured display mode before the intro
+    loadAssets();
+    HideCursor();                             // the game draws its own cursors
+    if (!PlayIntroVideo("assets/videos/intro.mp4", cfg.master, audioOk)) {   // cinematic startup, ENTER/ESC skips
+        saveSettings(); saveCampaign();
+        if (menuBgOk) UnloadTexture(MENU_BG);
+        CloseAudioDevice(); CloseWindow();
+        return 0;
+    }
+    applyDisplay();                           // restore the game's frame-rate cap after the intro
     screenRT = LoadRenderTexture(SW, SH); SetTextureFilter(screenRT.texture, TEXTURE_FILTER_BILINEAR);
-    applyDisplay();
     cur = MISSIONS[4]; reset();
     Camera2D cam = {{SW / 2.f, MAPH / 2.f}, homeCam(), 0, 0.9f};
     int build = 0; Vector2 ds = {0, 0}; bool drag = false; int screen = 0, selMission = 1; bool quitGame = false, winRecorded = false;
+    int menuSel = 0, nativeHover = -1; bool menuKeySel = false; string menuNotice; float menuNoticeT = 0;
     while (!WindowShouldClose() && !quitGame) {
         float dt = min(GetFrameTime(), 0.1f);
+        if (menuNoticeT > 0) menuNoticeT = max(0.f, menuNoticeT - dt);
         { float sx = GetScreenWidth() / (float)SW, sy = GetScreenHeight() / (float)SH; SetMouseOffset(0, 0); SetMouseScale(1 / sx, 1 / sy); }
         Vector2 m = GetMousePosition(); bool inMap = m.y < MAPH && m.y >= 0, click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON), down = IsMouseButtonDown(MOUSE_LEFT_BUTTON);
         if (IsKeyPressed(KEY_F11)) { cfg.fullscreen = !cfg.fullscreen; applyDisplay(); saveSettings(); }
         musicTick(dt, inMenu ? 0 : (battleNear && !gameOver && !won ? 2 : 1));
         if (quitMenu) { quitMenu = false; inMenu = true; screen = 0; openB = -1; }
 
-        if (inMenu) {  // ---------------- menus: main, campaign, mission briefing, custom game, help ----------------
+        // Shared action map for the eight entries that are baked into the reference artwork.
+        auto doMenu = [&](int i) {
+            sfx(SFX_CLICK, 0.55f, 0.03f);
+            switch (i) {
+                case 0: selMission = 1; screen = 7; break;                          // NEW GAME -> choose a game mode
+                case 1: screen = 6; break;                                         // LOAD GAME -> saved campaigns
+                case 2: selMission = 1; screen = 1; break;                         // CAMPAIGN -> mission select
+                case 3: if (lordStyle < 13 || lordStyle >= NLORD) lordStyle = 13; screen = 3; break;
+                case 4: menuNotice = "MULTIPLAYER IS NOT AVAILABLE IN THIS BUILD - TRY CUSTOM BATTLE"; menuNoticeT = 4.0f; break;
+                case 5: optOpen = true; break;
+                case 6: screen = 5; break;
+                case 7: quitGame = true; break;
+            }
+        };
+
+        if (inMenu && screen == 0 && menuBgOk) {   // ---- native main menu built on the exact reference artwork ----
+            gtime += dt;
+            if (IsKeyPressed(KEY_ESCAPE) && optOpen) optOpen = false;
+            float winW = (float)GetScreenWidth(), winH = (float)GetScreenHeight();
+            Rectangle dst = menuImageRect();
+            Vector2 raw = {m.x * winW / SW, m.y * winH / SH};   // m is in virtual-screen space; this is the real window position
+
+            if (optOpen) {   // the classic options panel, drawn over the untouched artwork with a proportional transform
+                float os = min(winW / (float)SW, winH / (float)SH);
+                Vector2 oo = {(winW - SW * os) * 0.5f, (winH - SH * os) * 0.5f};
+                Vector2 om = {(raw.x - oo.x) / os, (raw.y - oo.y) / os};
+                BeginDrawing();
+                ClearBackground(BLACK);
+                DrawTexturePro(MENU_BG, Rectangle{0, 0, (float)MENU_BG.width, (float)MENU_BG.height}, dst, Vector2{0, 0}, 0, WHITE);
+                DrawRectangle(0, 0, (int)winW, (int)winH, Color{0, 0, 0, 70});
+                Camera2D oc = {oo, {0, 0}, 0, os};
+                BeginMode2D(oc);
+                optionsUI(om, click, down);
+                EndMode2D();
+                drawNativeMenuCursor(raw, os);
+                EndDrawing();
+                continue;
+            }
+
+            int hovered = -1;
+            for (int i = 0; i < 8; i++) if (CheckCollisionPointRec(raw, menuHitRect(dst, i))) { hovered = i; break; }
+            Vector2 md = GetMouseDelta();
+            if (fabsf(md.x) + fabsf(md.y) > 0.4f) menuKeySel = false;
+            if (hovered >= 0 && hovered != nativeHover) sfx(SFX_CLICK, 0.16f, 0.02f);
+            nativeHover = hovered;
+            if (IsKeyPressed(KEY_DOWN)) { menuSel = (menuSel + 1) % 8; menuKeySel = true; sfx(SFX_CLICK, 0.25f, 0.02f); }
+            if (IsKeyPressed(KEY_UP)) { menuSel = (menuSel + 7) % 8; menuKeySel = true; sfx(SFX_CLICK, 0.25f, 0.02f); }
+            if (!menuKeySel && hovered >= 0) menuSel = hovered;
+            int active = menuKeySel ? menuSel : hovered;
+            int activate = -1;
+            if (click && hovered >= 0) activate = hovered;
+            if (IsKeyPressed(KEY_ENTER)) activate = menuSel;
+            if (IsKeyPressed(KEY_H)) { screen = 4; helpOpen = true; helpPage = 0; activate = -1; }
+
+            BeginDrawing();
+            ClearBackground(BLACK);
+            DrawTexturePro(MENU_BG, Rectangle{0, 0, (float)MENU_BG.width, (float)MENU_BG.height}, dst, Vector2{0, 0}, 0, WHITE);
+            if (active >= 0) drawNativeMenuHover(menuHitRect(dst, active), down && active == hovered);
+            drawNativeMenuNotice(dst, menuNotice, menuNoticeT);
+            drawNativeMenuCursor(raw, winH / (float)SH);
+            EndDrawing();
+            if (activate >= 0) doMenu(activate);
+            continue;
+        }
+
+        if (inMenu) {  // ---------------- menus: campaign, briefing, custom game, load game, help, options ----------------
             gtime += dt; Color ink = {240, 225, 190, 255};
             if (IsKeyPressed(KEY_ESCAPE)) { if (optOpen) optOpen = false; else if (screen == 4) screen = 0; else if (screen != 0) screen = (screen == 2 ? 1 : 0); }
             bool mc = click && !optOpen && !(screen == 4);
             BeginTextureMode(screenRT);
-            if (screen == 0) {
-                MainMenu::Action action = MainMenu::DrawMain(SP[S_MAPBG].t, SP[S_MAPBG].ok, m, mc, gtime);
-                if (action != MainMenu::Action::None) sfx(SFX_CLICK, 0.65f);
-                if (action == MainMenu::Action::NewGame) screen = 5;
-                else if (action == MainMenu::Action::Campaign) screen = 1;
-                else if (action == MainMenu::Action::CustomBattle) { if (lordStyle < 13 || lordStyle >= NLORD) lordStyle = 13; screen = 3; }
-                else if (action == MainMenu::Action::Tutorial) { selMission = 0; screen = 2; }
-                else if (action == MainMenu::Action::Options) optOpen = true;
-                else if (action == MainMenu::Action::Help) { screen = 4; helpOpen = true; }
-                else if (action == MainMenu::Action::Credits) screen = 6;
-                else if (action == MainMenu::Action::Exit) quitGame = true;
+            drawMenuBackdrop();
+            drawMenuFrame();
+            if (screen == 0) {   // ---- main menu: Kings of Mesopotamia ----
+                drawMenuTitle();
+                drawMenuPanel();
+                const int NMI = 8;
+                const char* lab[NMI] = {"NEW GAME", "LOAD GAME", "CAMPAIGN", "CUSTOM BATTLE", "MULTIPLAYER", "OPTIONS", "CREDITS", "EXIT GAME"};
+                for (int i = 0; i < NMI; i++) {
+                    Rectangle r = {SW / 2.f - 160, 220.f + i * 46, 320, 38};
+                    bool h = CheckCollisionPointRec(m, r) && !optOpen;
+                    if (h) menuSel = i;
+                    menuItem(r, lab[i], menuSel == i);
+                    if (h && mc) doMenu(i);
+                }
+                if (!optOpen) {
+                    if (IsKeyPressed(KEY_DOWN)) { menuSel = (menuSel + 1) % NMI; sfx(SFX_CLICK, 0.25f, 0.02f); }
+                    if (IsKeyPressed(KEY_UP)) { menuSel = (menuSel + NMI - 1) % NMI; sfx(SFX_CLICK, 0.25f, 0.02f); }
+                    if (IsKeyPressed(KEY_ENTER)) doMenu(menuSel);
+                    if (IsKeyPressed(KEY_H)) { screen = 4; helpOpen = true; helpPage = 0; }
+                }
+                if (menuNoticeT > 0) {
+                    float a = min(1.f, menuNoticeT * 2.f);
+                    int tw = MeasureText(menuNotice.c_str(), 13);
+                    Rectangle nr = {SW / 2.f - tw / 2.f - 14, 594, tw + 28.f, 26};
+                    DrawRectangleRec(nr, Color{26, 16, 8, (unsigned char)(220 * a)});
+                    DrawRectangleLinesEx(nr, 1, Color{210, 166, 80, (unsigned char)(200 * a)});
+                    DrawText(menuNotice.c_str(), (int)(SW / 2 - tw / 2), 602, 13, Color{255, 226, 150, (unsigned char)(255 * a)});
+                }
+                const char* prog = TextFormat("Campaign %d / 10 missions won%s", campDone, tutDone ? "  -  tutorial complete" : "");
+                DrawText(prog, SW / 2 - MeasureText(prog, 13) / 2, 630, 13, ink);
+                const char* foot = "UP / DOWN + ENTER to choose      H = how to play      F11 full screen";
+                DrawText(foot, SW / 2 - MeasureText(foot, 12) / 2, 654, 12, Color{196, 178, 148, 255});
             } else {
-                if (SP[S_MAPBG].ok) {
-                    DrawTexturePro(SP[S_MAPBG].t, Rectangle{0, 0, (float)SP[S_MAPBG].t.width, (float)SP[S_MAPBG].t.height}, Rectangle{0, 0, (float)SW, (float)SH}, Vector2{0, 0}, 0, WHITE);
-                    DrawRectangle(0, 0, SW, SH, Color{16, 10, 5, 170});
-                } else DrawRectangleGradientV(0, 0, SW, SH, Color{70, 52, 34, 255}, Color{30, 22, 14, 255});
-                const char* title = "KINGS OF MESOPOTAMIA";
-                DrawText(title, SW / 2 - MeasureText(title, 34) / 2 + 2, 16, 34, Color{0, 0, 0, 200});
-                DrawText(title, SW / 2 - MeasureText(title, 34) / 2, 14, 34, GOLD);
+            // sub-screens keep the classic header (except the full-page credits screen)
+            if (screen != 5) {
+                if (SP[S_MAPBG].ok) DrawRectangle(0, 0, SW, SH, Color{10, 6, 3, 110});
+                const char* title = "MINI STRONGHOLD";
+                DrawText(title, SW / 2 - MeasureText(title, 44) / 2 + 2, 16, 44, Color{0, 0, 0, 200}); DrawText(title, SW / 2 - MeasureText(title, 44) / 2, 14, 44, GOLD);
                 if (SP[S_CASTLE].ok) { drawSprite(SP[S_CASTLE].t, 90, 72, 0, 66); drawSprite(SP[S_CASTLE].t, SW - 90, 72, 0, 66, true); }
-                if (screen == 5) {
-                    MainMenu::Action action = MainMenu::DrawFaction(SP[S_MAPBG].t, SP[S_MAPBG].ok, m, mc, gtime);
-                    if (action == MainMenu::Action::ArabFaction || action == MainMenu::Action::EnglishFaction) {
-                        keepStyle = action == MainMenu::Action::ArabFaction ? 0 : 1;
-                        sfx(SFX_CLICK, 0.75f);
-                        startMission(-1, cam); winRecorded = false; screen = 0;
-                    } else if (action == MainMenu::Action::Back) { sfx(SFX_CLICK, 0.55f); screen = 0; }
-                } else if (screen == 6) {
-                    bool goBack = false;
-                    MainMenu::DrawCredits(SP[S_MAPBG].t, SP[S_MAPBG].ok, m, mc, gtime, goBack);
-                    if (goBack) { sfx(SFX_CLICK, 0.55f); screen = 0; }
-                } else if (screen == 1) {   // ---- campaign: 10 missions ----
+            }
+            if (screen == 1) {   // ---- campaign: 10 missions ----
                 const char* sub = "CAMPAIGN - choose a mission"; DrawText(sub, SW / 2 - MeasureText(sub, 24) / 2, 70, 24, ink);
                 for (int i = 1; i <= 10; i++) {
                     int c = (i - 1) % 5, r = (i - 1) / 5; Rectangle rc = {24.f + c * 186, 118.f + r * 190, 176, 176}; const Mission& ms = MISSIONS[i];
@@ -2366,15 +3073,76 @@ int main() {
                 for (int n = 1; n <= 3; ++n) if (btn({145.f + (n - 1) * 112.f, 400, 106, 30}, to_string(n).c_str(), opponentCount == n, m, mc, 14)) opponentCount = n;
                 DrawText("Current map supports up to 3 AI castles. More opponents need a larger world/map system.", 500, 407, 12, ink);
                 DrawText("Enemy unit types", 24, 450, 16, GOLD);
-                static const char* EN_[5] = {"Slaves", "Archers", "Assassins", "Horsemen", "Catapults"};
+                static const char* EN_[5] = {"Infantry", "Archers", "Assassins", "Cavalry", "Elites"};
                 int enabled = 0; for (int k = 0; k < 5; k++) enabled += enemyOn[k];
                 for (int k = 0; k < 5; k++) if (btn({145.f + k * 155.f, 444, 150, 30}, TextFormat("%s %s", enemyOn[k] ? "ON" : "OFF", EN_[k]), enemyOn[k], m, mc, 12) && !(enemyOn[k] && enabled == 1)) enemyOn[k] = !enemyOn[k];
                 if (btn({SW / 2.f - 140, 510, 280, 48}, "START BATTLE", false, m, mc, 22)) { startMission(-1, cam); winRecorded = false; screen = 0; }
                 if (btn({24.f, 510, 140, 44}, "Back", false, m, mc, 18)) screen = 0;
+            } else if (screen == 6) {   // ---- load game: the autosaved campaign and its unlocked missions ----
+                const char* sub = "LOAD GAME - SAVED CAMPAIGNS";
+                DrawText(sub, SW / 2 - MeasureText(sub, 24) / 2, 62, 24, ink);
+                Rectangle pr = {150, 96, 660, 500};
+                DrawRectangleRec(pr, Color{22, 15, 9, 238}); DrawRectangleLinesEx(pr, 3, GOLD);
+                DrawText("CAMPAIGN AUTOSAVE", (int)pr.x + 18, (int)pr.y + 14, 17, GOLD);
+                int next = max(1, min(campDone + 1, 10));
+                const char* summary = (campDone <= 0 && !tutDone) ? "No campaign progress is stored yet."
+                                                                  : TextFormat("Missions won: %d / 10%s", campDone, tutDone ? "   -   tutorial complete" : "");
+                DrawText(summary, (int)pr.x + 18, (int)pr.y + 38, 14, ink);
+                if (campDone <= 0 && !tutDone) {
+                    if (btn({pr.x + 18, pr.y + 62, 230, 34}, "START NEW CAMPAIGN", false, m, mc, 14)) { selMission = 1; screen = 1; }
+                } else {
+                    if (btn({pr.x + 18, pr.y + 62, 230, 34}, TextFormat("CONTINUE - MISSION %d", next), false, m, mc, 13)) { selMission = next; screen = 2; }
+                    if (tutDone && btn({pr.x + 258, pr.y + 62, 180, 34}, "REPLAY TUTORIAL", false, m, mc, 12)) { selMission = 0; screen = 2; }
+                }
+                DrawText("SAVED MISSIONS", (int)pr.x + 18, (int)pr.y + 110, 17, GOLD);
+                DrawText("Unlocked missions can be loaded directly.", (int)pr.x + 176, (int)pr.y + 113, 12, Color{190, 170, 140, 255});
+                for (int i = 1; i <= 10; i++) {
+                    int col = (i - 1) % 2, row = (i - 1) / 2;
+                    Rectangle rc = {pr.x + 18 + col * 312.f, pr.y + 136 + row * 56.f, 300, 48};
+                    bool unlocked = i <= campDone + 1;
+                    bool h = CheckCollisionPointRec(m, rc) && !optOpen && unlocked;
+                    DrawRectangleRec(rc, unlocked ? (h ? Color{76, 54, 30, 245} : Color{42, 30, 18, 245}) : Color{20, 15, 10, 220});
+                    DrawRectangleLinesEx(rc, h ? 2.f : 1.f, unlocked ? (h ? GOLD : Color{120, 95, 60, 255}) : Color{60, 50, 40, 255});
+                    DrawText(TextFormat("MISSION %d", i), (int)rc.x + 10, (int)rc.y + 6, 13, unlocked ? GOLD : DARKGRAY);
+                    DrawText(MISSIONS[i].name, (int)rc.x + 10, (int)rc.y + 24, 13, unlocked ? RAYWHITE : GRAY);
+                    if (!unlocked) DrawText("LOCKED", (int)(rc.x + rc.width - 62), (int)rc.y + 15, 12, RED);
+                    else if (h && mc) { selMission = i; screen = 2; sfx(SFX_CLICK, 0.45f); }
+                }
+                if (btn({pr.x + pr.width - 130, pr.y + pr.height - 44, 112, 32}, "BACK", false, m, mc, 16)) screen = 0;
+            } else if (screen == 7) {   // ---- new game: choose the game mode ----
+                const char* sub = "NEW GAME - CHOOSE A GAME MODE";
+                DrawText(sub, SW / 2 - MeasureText(sub, 24) / 2, 66, 24, ink);
+                static const char* MODE_T[3] = {"CAMPAIGN", "CUSTOM BATTLE", "TUTORIAL"};
+                static const char* MODE_D[3] = {
+                    "Fight through 10 missions against the lords of Mesopotamia.",
+                    "Choose your rival lord, battlefield, difficulty and opponents.",
+                    "Learn building, farming, recruiting and fighting step by step."
+                };
+                for (int i = 0; i < 3; i++) {
+                    Rectangle r = {SW / 2.f - 230, 130.f + i * 108, 460, 88};
+                    bool h = CheckCollisionPointRec(m, r) && !optOpen;
+                    DrawRectangleRec(r, h ? Color{64, 46, 26, 245} : Color{32, 22, 13, 240});
+                    DrawRectangleLinesEx(r, h ? 3.f : 1.f, h ? GOLD : Color{140, 105, 65, 255});
+                    DrawText(MODE_T[i], (int)r.x + 18, (int)r.y + 13, 24, h ? GOLD : MENU_GOLD_DIM);
+                    DrawText(MODE_D[i], (int)r.x + 18, (int)r.y + 48, 13, RAYWHITE);
+                    DrawPoly({r.x + r.width - 28, r.y + r.height / 2}, 4, 7, 45.f, h ? GOLD : Color{140, 105, 65, 255});
+                    if (h && mc) {
+                        sfx(SFX_CLICK, 0.5f);
+                        if (i == 0) { selMission = 1; screen = 1; }
+                        else if (i == 1) { if (lordStyle < 13 || lordStyle >= NLORD) lordStyle = 13; screen = 3; }
+                        else { selMission = 0; screen = 2; }
+                    }
+                }
+                if (btn({SW / 2.f - 90, 468, 180, 38}, "BACK", false, m, mc, 16)) screen = 0;
             }
+            }   // end of the classic sub-screen header / layout
+            if (screen == 5) {   // ---- credits ----
+                drawCreditsPanel();
+                if (btn({SW / 2.f - 80, 578, 160, 34}, "BACK", false, m, click && !optOpen, 16)) screen = 0;
             }
             if (screen == 4) { if (!helpOpen) screen = 0; else drawHelp(m, click && !optOpen, true); }
             if (optOpen) optionsUI(m, click, down);
+            drawCursor(m, false, false, false);
             EndTextureMode(); presentFrame();
             if (inMenu) continue;
         }
@@ -2476,18 +3244,14 @@ int main() {
         for (size_t i = 0; i < WK.size(); i++) if (inView(iso(WK[i].x, WK[i].y), 50)) { float key = WK[i].x + WK[i].y; if (sizeOf(B[WK[i].bi].type) == 2) key = max(key, center(B[WK[i].bi]).x + center(B[WK[i].bi]).y + 1.f); items.push_back({key, 4, (int)i}); }
         for (size_t i = 0; i < AN.size(); i++) if (AN[i].state != 2 && inView(iso(AN[i].x, AN[i].y), 40)) items.push_back({AN[i].x + AN[i].y, 5, (int)i});
         for (size_t i = 0; i < HT.size(); i++) if (inView(iso(HT[i].x, HT[i].y), 40)) items.push_back({HT[i].x + HT[i].y, 6, (int)i});
+        if (unitsOk) for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) { int di = decorAt(x, y); if (di >= 0 && inView(iso((x + 0.5f) * TS, (y + 0.5f) * TS), 40)) items.push_back({(x + y + 1.f) * TS - 0.8f, 8, y * MW + x}); }
+        for (size_t i = 0; i < CT.size(); i++) if (inView(iso(CT[i].x, CT[i].y), 40)) items.push_back({CT[i].x + CT[i].y, 7, (int)i});
         sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.d < b.d; });
-        for (auto& it : items) { if (it.k == 0) drawTree(it.i % MW, it.i / MW); else if (it.k == 1) drawBuilding(B[it.i]); else if (it.k == 3) drawRock(it.i % MW, it.i / MW); else if (it.k == 4) drawWorker(WK[it.i]); else if (it.k == 5) drawAnimal(AN[it.i]); else if (it.k == 6) drawHunter(HT[it.i]); else drawUnit(U[it.i]); }
+        for (auto& it : items) { if (it.k == 0) drawTree(it.i % MW, it.i / MW); else if (it.k == 1) drawBuilding(B[it.i]); else if (it.k == 3) drawRock(it.i % MW, it.i / MW); else if (it.k == 4) drawWorker(WK[it.i]); else if (it.k == 5) drawAnimal(AN[it.i]); else if (it.k == 7) drawCitizen(CT[it.i]); else if (it.k == 8) drawDecor(it.i % MW, it.i / MW, decorAt(it.i % MW, it.i / MW)); else if (it.k == 6) drawHunter(HT[it.i]); else drawUnit(U[it.i]); }
         drawIdlePeasants();
-        // Short fall-and-fade death animation for horse archers.
-        for (const auto& fx : horseDeathFX) if (HORSE_ARCHER_FR[3].id) {
-            float q = min(1.f, fx.age / 0.72f); Vector2 dp = iso(fx.p.x, fx.p.y);
-            Color fade = {255, 255, 255, (unsigned char)(255.f * (1.f - q))};
-            const Texture2D& dead = HORSE_ARCHER_FR[3];
-            DrawTexturePro(dead, Rectangle{0, 0, (float)dead.width, (float)dead.height},
-                Rectangle{dp.x - 34, dp.y - 34 + q * 9.f, 68, 40}, Vector2{34, 20}, 78.f * q, fade);
-        }
-        drawParts();
+        // Fall-and-fade deaths for the twelve Arabic units (supplied lying frames where available).
+        for (const auto& fx : arabDeathFX) drawArabDeathFX(fx);
+        drawParts(); drawFx();
         for (auto& p : P) {
             float arc = p.siege ? 45.f : p.len * 0.12f, z = sinf(p.t * (float)PI) * arc;
             Vector2 g = iso(p.a.x + (p.b.x - p.a.x) * p.t, p.a.y + (p.b.y - p.a.y) * p.t), q = {g.x, g.y - z};
@@ -2529,6 +3293,7 @@ int main() {
         if (gameOver || won) {
             const char* t = won ? (curMission == 0 ? "TUTORIAL COMPLETE!" : "VICTORY! All enemy lords are defeated.") : "DEFEAT - your keep has fallen.";
             if (won) { drawVictoryLogo(victoryT, curMission == 0); DrawRectangle(0, SH / 2 - 14, SW, 66, {0, 0, 0, 170}); }
+            else if (UIX[17].id) { DrawRectangle(0, 0, SW, MAPH, {0, 0, 0, 120}); drawSprite(UIX[17], SW / 2.f, SH / 2.f - 40, 0, 215); DrawRectangle(0, SH / 2 - 14, SW, 66, {0, 0, 0, 190}); DrawText(t, SW / 2 - MeasureText(t, 22) / 2, SH / 2 + 58, 22, GOLD); }
             else { DrawRectangle(0, SH / 2 - 70, SW, 140, {0, 0, 0, 200}); DrawText(t, SW / 2 - MeasureText(t, 30) / 2, SH / 2 - 56, 30, GOLD); }
             bool nextOk = won && curMission >= 0 && curMission < 10;
             if (btn({SW / 2.f - 330, SH / 2.f - 4, 200, 40}, "Restart (R)", false, m, click, 18)) { startMission(curMission, cam); winRecorded = false; build = 0; }
@@ -2540,11 +3305,14 @@ int main() {
         if (helpOpen) drawHelp(m, click, false);
         if (cheatOpen && cfg.cheats) drawCheatMenu(m, click);
         if (optOpen) optionsUI(m, click, down);
+        { bool overEnemy = false; if (inMap && !ui) { overEnemy = pickB(sw, 1) >= 0; for (auto& u : U) if (u.enemy && dist(iso(u.p.x, u.p.y), sw) < 14) overEnemy = true; }
+          drawCursor(m, inMap && !ui, overEnemy, build != 0); }
         EndTextureMode(); presentFrame();
         }
     }
     saveSettings(); saveCampaign();
     UnloadRenderTexture(screenRT);
+    if (menuBgOk) UnloadTexture(MENU_BG);
     CloseAudioDevice(); CloseWindow();
     return 0;
 }
